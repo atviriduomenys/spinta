@@ -53,7 +53,13 @@ def get_referenced_properties(context: Context, node: Property) -> tuple[Model, 
     if isinstance(dtype, NESTING_TYPES):
         if isinstance(dtype.model, str):
             dtype.model = commands.get_model(context, node.model.manifest, dtype.model)
-        return dtype.model, dtype.model.properties
+        properties = dtype.model.properties
+        # A reference taken from another model also has what is declared under
+        # it there, `Fact.subtype.fact_type` for `facts[].subtype.fact_type`.
+        source = getattr(dtype, "taken_from", None)
+        if source is not None and source.dtype.properties:
+            properties = {**source.dtype.properties, **properties}
+        return dtype.model, properties
     if isinstance(dtype, Object) and isinstance(node.parent, Property):
         referenced = get_referenced_properties(context, node.parent)
         target = referenced[1].get(node.name) if referenced else None
@@ -80,6 +86,7 @@ def _take_dtype_from(context: Context, dtype: Partial, source: Property) -> None
     prop.dtype = copy(source.dtype)
     prop.dtype.properties = dtype.properties
     prop.dtype.inherited = True
+    prop.dtype.taken_from = source
     prop.dtype.prop = prop
     prop.given.explicit = False
     prop.given.name = ""

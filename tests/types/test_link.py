@@ -587,3 +587,47 @@ def test_scope_with_and_invalid_lang_tag_raises(
             manifest_type=manifest_type,
             tmp_path=tmp_path,
         )
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+@pytest.mark.parametrize(
+    "path, property_name",
+    [
+        ("fact.subtype.fact_type.code", "fact.subtype.fact_type"),
+        ("facts[].subtype.fact_type.code", "facts.subtype.fact_type"),
+    ],
+)
+def test_undeclared_property_declared_under_ref_of_referenced_model(
+    manifest_type: str, tmp_path: Path, rc: RawConfig, path: str, property_name: str
+):
+    """`fact_type` is not in `Subtype`, but is declared under `Fact.subtype` (`#2033`)."""
+    context = load_manifest_get_context(
+        rc,
+        manifest=f"""
+    d | r | b | m | property          | type    | ref        | access
+    example                           |         |            |
+      |   |   | Type                  |         | code       |
+      |   |   |   | code              | string  |            | open
+      |   |   | Subtype               |         | code       |
+      |   |   |   | code              | string  |            | open
+      |   |   |   | type              | ref     | Type[code] | open
+      |   |   | Fact                  |         | name       |
+      |   |   |   | name              | string  |            | open
+      |   |   |   | subtype           | ref     | Subtype    | open
+      |   |   |   | subtype.fact_type | ref     | Type[code] | open
+      |   |   |   | report            | ref     | Report     | open
+      |   |   | Report                |         | name       |
+      |   |   |   | name              | string  |            | open
+      |   |   |   | fact              | ref     | Fact       | open
+      |   |   |   | facts[]           | backref | Fact       | open
+      |   |   |   | {path:<17} | string  |            | open
+    """,
+        manifest_type=manifest_type,
+        tmp_path=tmp_path,
+    )
+    report = context.get("store").manifest.get_objects()["model"]["example/Report"]
+    fact_type = report.flatprops[property_name]
+
+    assert fact_type.dtype.model.name == "example/Type"
+    assert fact_type.dtype.inherited is True
+    assert fact_type.given.explicit is False
