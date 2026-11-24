@@ -883,9 +883,9 @@ def test_with_denormalized_data_backref_keeps_given_refprop(manifest_type, tmp_p
 
 @pytest.mark.manifests("internal_sql", "csv")
 def test_with_denormalized_data_declared_object_error(manifest_type, tmp_path, rc):
-    # Only an object downgraded from a missing model accepts undeclared nested
-    # properties, a declared object still reports a typo in the path.
-    with pytest.raises(PartialTypeNotFound) as e:
+    # An object under a reference is looked up in the referenced model (#2085),
+    # so a typo in the path is reported as missing there.
+    with pytest.raises(PartialIncorrectProperty) as e:
         check(
             tmp_path,
             rc,
@@ -905,7 +905,8 @@ def test_with_denormalized_data_declared_object_error(manifest_type, tmp_path, r
         """,
             manifest_type,
         )
-    assert e.value.context["parent_property_type"] == "object"
+    assert e.value.context["property_name"] == "typo"
+    assert e.value.context["referenced_model"] == "example/Country"
     assert e.value.context["model"] == "example/City"
 
 
