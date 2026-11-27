@@ -2433,7 +2433,9 @@ def _enums_to_tabular(
     access: Access = Access.private,
     order_by: ManifestColumn = None,
     separator: bool = False,
+    inline: bool = False,
 ) -> Iterator[ManifestRow]:
+    # An inline enum is the enum of a property. It has no name, so its first row has no `ref`.
     if enums is None:
         return
     for name, enum in enums.items():
@@ -2447,13 +2449,13 @@ def _enums_to_tabular(
                 {
                     "id": item.id,
                     "type": "enum" if first else "",
-                    "ref": name if first else "",
+                    "ref": "" if inline else (name if first else ""),
                     "source": item.source if external else "",
                     "prepare": unparse(item.prepare),
                     "access": item.given.access,
                     "title": item.title,
                     "description": item.description,
-                    "level": item.level.value if item.level else "",
+                    "level": item.level.value if item.level is not None else "",
                     "status": item.status.name if item.status else "",
                     "visibility": item.visibility.name if item.visibility else "",
                     "eli": item.eli,
@@ -2635,7 +2637,7 @@ def _base_to_tabular(
 ) -> Iterator[ManifestRow]:
     data = {
         "base": base.name,
-        "level": base.level.value if base.level else "",
+        "level": base.level.value if base.level is not None else "",
         "id": base.id,
     }
     if base.pk:
@@ -2661,7 +2663,7 @@ def _property_to_tabular(
         "property": prop.given.name or prop.name,
         "id": prop.id,
         "type": _get_type_repr(prop.dtype),
-        "level": prop.level.value if prop.level else "",
+        "level": prop.level.value if prop.level is not None else "",
         "access": prop.given.access,
         "uri": prop.uri,
         "title": prop.title,
@@ -2755,6 +2757,7 @@ def _property_to_tabular(
         external=external,
         access=access,
         order_by=order_by,
+        inline=True,
     )
     if yield_rows:
         for yield_row in yield_rows:
@@ -2782,11 +2785,12 @@ def _scopes_to_tabular(scopes: dict[str, Scope]) -> Iterator[ManifestRow] | None
         yield torow(
             DATASET,
             {
+                "id": scope.id,
                 "type": "scope",
                 "ref": scope.name,
                 "prepare": spyna.unparse(scope.prepare),
                 "access": scope.given.access,
-                "level": scope.level.value if scope.level else "",
+                "level": scope.level.value if scope.level is not None else "",
                 "status": scope.status.name if scope.status else "",
                 "visibility": scope.visibility.name if scope.visibility else "",
                 "count": scope.count,
@@ -2811,7 +2815,7 @@ def _model_to_tabular(
     data = {
         "id": model.id,
         "model": model.name,
-        "level": model.level.value if model.level else "",
+        "level": model.level.value if model.level is not None else "",
         "access": model.given.access,
         "title": model.title,
         "description": model.description,
