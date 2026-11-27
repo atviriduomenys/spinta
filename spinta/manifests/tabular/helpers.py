@@ -18,7 +18,7 @@ from typing import (
 
 import openpyxl
 import xlsxwriter
-from lark import ParseError
+from lark import LarkError
 from tabulate import tabulate
 
 from spinta import commands, spyna
@@ -248,7 +248,8 @@ def _parse_spyna(
     if formula:
         try:
             return spyna.parse(formula)
-        except ParseError as e:
+        except LarkError as e:
+            # Every lark error is a bad formula: a lexer error (`'''`) as well as a parse error.
             reader.error(f"Error while parsing formula {formula!r}:\n{e}")
     return NA
 

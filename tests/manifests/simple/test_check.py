@@ -173,6 +173,14 @@ def test_read_error_is_reproduced_by_the_check_and_stays_on_its_element(spinta):
     assert bad["errors"] != []
 
 
+def test_lexer_error_in_a_formula_is_a_read_error_and_check_does_not_raise(spinta):
+    # `'''` is a lark lexer error, not a parse error, and it is still a bad formula: it is stored, not raised.
+    text = CITIES + ",,,,bad,string,,,'''x''',,\n"
+    checked = spinta._check_document(_doc(spinta, text))
+    bad = _element(checked, "property", "datasets/gov/cities/City/bad")
+    assert [e["code"] for e in bad["errors"]] == ["TabularManifestError"]
+
+
 def test_unknown_dataset_type_is_a_read_error_and_the_dataset_is_read_as_default(spinta):
     # The dataset is read as a plain dataset, so its models are not lost and name no missing dataset.
     text = HEADER + ("datasets/gov/locn,,,,,catalog,,,,,\n,,,City,,,id,,,,\n,,,,id,integer,,,,,\n")

@@ -23,7 +23,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from lark import ParseError
+from lark import LarkError
 
 from spinta import commands, spyna
 from spinta.core.enums import Access
@@ -192,7 +192,7 @@ def _parse(text: str | None) -> Any:
         return None
     try:
         return _expr(spyna.parse(text))
-    except ParseError:
+    except LarkError:
         return None
 
 
