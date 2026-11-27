@@ -508,6 +508,7 @@ class ModelGiven:
     access: str = None
     pkeys: list[str] = None
     name: str = None
+    uri: str = None  # The uri the document gives, not the one inherited from a base (see `inherit`).
 
 
 class PageBy:

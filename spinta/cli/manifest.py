@@ -66,8 +66,9 @@ def copy(
         "--implied",
         help=(
             "Table outputs (csv, xlsx, ascii) write the implied value of a title, description, eli, status, visibility "
-            "or access cell that has no given value. Without it, a table has the given values only, so it reads back "
-            "with them as given. Not for simple, mermaid or rdf outputs."
+            "or access cell that has no given value, and the uri that a model inherits from its base when it has no "
+            "given uri. Without it, a table has the given values only, so it reads back with them as given. Not for "
+            "simple, mermaid or rdf outputs."
         ),
     ),
     base: list[str] = Option(

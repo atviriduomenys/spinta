@@ -1499,7 +1499,6 @@ def test_inspect_multiple_resources_advanced(
          |   | InBetween     |         |           |            |         |         |
          |   |   | name      | string  |           |            |         |         |
          |   |   | type      | integer |           |            |         |         |
-         | /                 |         |           |            |         |         |
                              |         |           |            |         |         |
          |   | AtEnd         |         |           |            |         |         |
          |   |   | name      | string  |           |            |         |         |

@@ -12,7 +12,9 @@ A base's own `access` is taken before the access of the element's owner, which i
 
 The inherited values go into the nodes, before the nodes are linked. So the writers, and `implied` of a
 `simple` document, see them as if they were given. The `given` cells of a `simple` document are not changed.
-Readers and writers do not know about inheritance: the nodes are the only place it is applied.
+Readers and writers do not know about inheritance: the nodes are the only place it is applied. The one
+exception is the `uri` of a model in a table, which is written only with `implied`. Without it, the table
+writer takes the uri the model gives (`ModelGiven.uri`), so the inherited one is not written as given.
 
 A `uri` is a CURIE (`locn:Country`) or an IRI. An inherited CURIE keeps its prefix in the target dataset when
 that dataset has the same IRI under another name (that prefix is reused), or the same name when the name is

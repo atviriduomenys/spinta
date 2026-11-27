@@ -2,7 +2,7 @@
 
 An element that does not set a value takes it from its nearest base that sets it. A `simple` output fills in the
 inherited values in `implied` and keeps `given` as written. Other outputs write the inherited values as if they
-were given.
+were given, except the `uri` of a model in a table, which is written only with `implied`.
 """
 
 import csv
@@ -91,9 +91,9 @@ def _ascii(spinta, text: str) -> dict:
     return spinta.copy(text.encode("utf-8"), "ascii")
 
 
-def _csv_rows(spinta, docs) -> list[dict[str, str]]:
+def _csv_rows(spinta, docs, implied: bool = False) -> list[dict[str, str]]:
     """The rows of the CSV output of `docs`, each with the dataset and the model it belongs to."""
-    data = spinta.copy(docs, "csv").decode("utf-8")
+    data = spinta.copy(docs, "csv", implied=implied).decode("utf-8")
     rows = []
     dataset = model = None
     for row in csv.DictReader(io.StringIO(data)):
@@ -130,7 +130,7 @@ def _implied(doc: dict, type_: str, path: str) -> dict:
 
 def test_example_of_the_task_is_written_with_the_inherited_values(spinta):
     docs = [_ascii(spinta, DSA_TXT), _ascii(spinta, BASE_TXT)]
-    rows = _csv_rows(spinta, docs)
+    rows = _csv_rows(spinta, docs, implied=True)
 
     country = _model_row(rows, ADDR, "Country")
     assert country["uri"] == "locn:Country"
@@ -272,7 +272,7 @@ def test_existing_prefix_with_another_name_is_reused(spinta):
         dict(model="Country", ref="id"),
         dict(property="id", type="integer"),
     )
-    rows = _csv_rows(spinta, [_simple(spinta, dsa), _simple(spinta, LOCN)])
+    rows = _csv_rows(spinta, [_simple(spinta, dsa), _simple(spinta, LOCN)], implied=True)
 
     assert _model_row(rows, ADDR, "Country")["uri"] == "loc:Country"
     # `locn` is not added again: the dataset has the same IRI under `loc`. Only `dct` is added for `id`.
@@ -309,6 +309,16 @@ def test_base_uri_with_an_undeclared_prefix_is_not_inherited(spinta):
     assert country["uri"]["concept"] == "/def/locn/Country"
 
 
+def test_inherited_uri_of_a_model_is_written_only_with_implied(spinta):
+    docs = [_simple(spinta, DSA), _simple(spinta, LOCN)]
+
+    assert _model_row(_csv_rows(spinta, docs), ADDR, "Country")["uri"] == ""
+    assert _model_row(_csv_rows(spinta, docs, implied=True), ADDR, "Country")["uri"] == "locn:Country"
+    # The `uri` of the model is still the one it gives, in the document that is read.
+    doc = spinta.copy(docs, "simple")
+    assert doc["model"][COUNTRY]["given"].get("uri") is None
+
+
 def test_default_base_values_are_inherited_and_written(spinta):
     doc = spinta.copy(_simple(spinta, DSA_NO_BASE), "simple", base=[_simple(spinta, LOCN)])
 
@@ -318,8 +328,10 @@ def test_default_base_values_are_inherited_and_written(spinta):
     data = spinta.copy(_simple(spinta, DSA_NO_BASE), "csv", base=[_simple(spinta, LOCN)])
     rows = list(csv.DictReader(io.StringIO(data.decode("utf-8"))))
     [country] = [r for r in rows if r["model"] == "Country" and r["title"] == "Country"]
-    assert country["uri"] == "locn:Country"
-    # The prefix that the value uses is in the dataset that is written.
+    # The title is inherited and written. The uri is not written: a table has it only with `implied`, which does not
+    # take `base`.
+    assert country["uri"] == ""
+    # The prefix of the inherited uri is in the dataset that is written.
     assert _prefixes(_csv_rows(spinta, [_simple(spinta, DSA), _simple(spinta, LOCN)]), ADDR)["locn"] == (
         "http://www.w3.org/ns/locn#"
     )

@@ -110,9 +110,10 @@ def test_base_manifest_is_not_written(spinta, locn):
 
     rows = _csv(data)
     assert not any(row["dataset"] == "locn" for row in rows)
-    # The `uri` of the base is inherited as a CURIE, so its prefix is added to the dataset, where the CURIE is valid.
+    # The `uri` of the base is inherited, but a table has it only with `implied`, so the model has no uri here.
+    [country] = [row for row in rows if row["model"] == "Country"]
+    assert country["uri"] == ""
     assert any(row["type"] == "prefix" and row["ref"] == "locn" for row in rows)
-    assert "locn:Country" in data.decode("utf-8")
 
 
 def test_every_base_is_searched_for_a_match(spinta, locn):

@@ -1487,6 +1487,7 @@ class ParamReader(TabularReader):
 
     def _get_data(self, name: str, row: ManifestRow):
         return {
+            "id": row[ID],
             "name": name,
             "type": row["type"],
             "source": [row[SOURCE]],
@@ -2557,6 +2558,7 @@ def _params_to_tabular(params: list[Param]) -> Iterator[ManifestRow]:
                 yield torow(
                     DATASET,
                     {
+                        "id": param.id,
                         "type": param.type,
                         "ref": param.name,
                         "source": source,
@@ -2802,7 +2804,10 @@ def _model_to_tabular(
     external: bool = True,
     access: Access = Access.private,
     order_by: ManifestColumn = None,
+    implied: bool = False,
 ) -> Iterator[ManifestRow]:
+    # The inherited uri of a model is written only with `implied`; otherwise the table has the given uri.
+    uri = model.uri if implied else model.given.uri
     data = {
         "id": model.id,
         "model": model.name,
@@ -2810,7 +2815,7 @@ def _model_to_tabular(
         "access": model.given.access,
         "title": model.title,
         "description": model.description,
-        "uri": model.uri if model.uri else "",
+        "uri": uri if uri else "",
         "status": model.status.name if model.status else "",
         "visibility": model.visibility.name if model.visibility else "",
         "eli": model.eli,
@@ -2871,6 +2876,7 @@ def datasets_to_tabular(
     access: Access = Access.private,
     internal: bool = False,  # internal models with _ prefix like _txn
     order_by: ManifestColumn = None,
+    implied: bool = False,  # the inherited values of a model's uri (see `_model_to_tabular`)
 ) -> Iterator[ManifestRow]:
     yield from _prefixes_to_tabular(manifest.prefixes, separator=True)
     yield from _backends_to_tabular(manifest.backends, separator=True)
@@ -2939,6 +2945,8 @@ def datasets_to_tabular(
                 and resource is not None
             ):
                 base = None
+                # The closer closes the resource the reader has open, so the next model is not read into it.
+                resource = None
                 yield from _end_marker("resource")
 
         if separator:
@@ -2957,6 +2965,7 @@ def datasets_to_tabular(
             external=external,
             access=access,
             order_by=order_by,
+            implied=implied,
         )
 
     datasets = sort(DATASETS_ORDER_BY, commands.get_datasets(context, manifest).values(), order_by)

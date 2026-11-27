@@ -1975,7 +1975,8 @@ def test_copy_inherits_the_values_of_the_base_to_csv(context: Context, rc, cli, 
     addr = [row for name, row in rows if name == "datasets/gov/rc/ar/uapi/addr"]
     assert {row["ref"]: row["uri"] for row in addr if row["type"] == "prefix"}["locn"] == "http://www.w3.org/ns/locn#"
     [country] = [row for row in addr if row["model"] == "Country"]
-    assert (country["uri"], country["title"]) == ("locn:Country", "Country")
+    # The title is inherited and written. The uri is written only with `--implied`.
+    assert (country["uri"], country["title"]) == ("", "Country")
     [identifier] = [row for row in addr if row["property"] == "id"]
     assert (identifier["uri"], identifier["title"]) == ("dct:identifier", "Identifier")
 

@@ -218,11 +218,15 @@ class Spinta:
         nearest base that sets it, see `spinta.manifests.inherit`. Datasets and
         resources are not inherited. A `simple` result keeps
         `given` and fills in `implied`; a table, RDF or Mermaid result writes the
-        inherited values as if they were given.
+        inherited values as if they were given, except the `uri` of a model in a table,
+        which is written only with `implied`.
 
         `implied` (a table result only: `csv`, `xlsx`, `ascii`) writes the `implied` value of a `title`,
         `description`, `eli`, `status`, `visibility` or `access` cell that has no given value. A given value is
-        kept. `uri` is not filled. A table without it has the given values only, so it reads back as given.
+        kept. For a model, it also writes the uri that the model inherits from its base, when it has no given
+        `uri`; the URI that `implied` derives is not written. The base must be in the copy: a document written
+        with `base` does not keep the uri of its base. A table without `implied` has the given values only, so
+        it reads back as given.
         It is refused with `base`: the `implied` of a document is the one it was written with.
 
         Errors do not raise. Each error of the run is passed to `on_error(error,
@@ -496,7 +500,9 @@ class Spinta:
 
         acc = get_enum_by_name(Access, access)
         if fmt in ("csv", "xlsx", "ascii"):
-            rows = list(datasets_to_tabular(context, manifest, external=source, access=acc, order_by=order_by))
+            rows = list(
+                datasets_to_tabular(context, manifest, external=source, access=acc, order_by=order_by, implied=implied)
+            )
             if fmt == "ascii":
                 cols = normalizes_columns(list(columns)) if columns else None
                 output: Any = render_tabular_manifest_rows(rows, cols)

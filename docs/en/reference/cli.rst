@@ -262,7 +262,7 @@ For example, with ``locn.txt`` that has ``Country`` with ``uri`` ``locn:Country`
 
    spinta copy ar.txt locn.txt -o manifest.csv
 
-A ``simple`` output keeps ``given`` as it was written, and fills in the inherited values in ``implied``. Other outputs write the inherited values as if they were given.
+A ``simple`` output keeps ``given`` as it was written, and fills in the inherited values in ``implied``. Other outputs write the inherited values as if they were given, except the ``uri`` of a model in a table output: a table has the ``uri`` the model gives, and the inherited one only with ``--implied``.
 
 Implied values
 --------------
@@ -273,7 +273,8 @@ The ``--implied`` option writes the ``implied`` value of a cell that has no give
 
    spinta copy own.simple.json -o manifest.csv --implied
 
-- It fills the ``title``, ``description``, ``eli``, ``status``, ``visibility`` and ``access`` of datasets, models and properties. A given value is never replaced. ``uri`` is not filled: ``implied`` has a URI for every element, the one Spinta derives when none is given.
+- It fills the ``title``, ``description``, ``eli``, ``status``, ``visibility`` and ``access`` of datasets, models and properties. A given value is never replaced.
+- It writes the ``uri`` that a model inherits from its base, when the model has no ``uri`` of its own. The base must be in the copy, as an input or with ``--include``. A ``.simple.json`` written with ``--base`` does not keep the uri of the base, so a table written from it has no uri for that model. The URI that ``implied`` derives for every element is not written.
 - Without the option, a table has the given values only, so it can be read back with them as given. A table written with ``--implied`` shows the effective values, for reading.
 - A CSV, XLSX or ASCII input has no ``implied`` stored with it, so it gets the ``implied`` that ``copy`` to ``simple`` gives it. The table is then the same as the one from its ``simple`` document.
 - The option does not take ``--base``. The ``implied`` of a document is the one it was written with, and a base of the copy would change it. Write the document with its base first, then copy it to the table.

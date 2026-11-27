@@ -152,6 +152,8 @@ def load(
     # schema default into it when none was given, and `given` would record that
     # default as given. Enum items and scopes pass the given value the same way.
     load_visibility(model, data.get("visibility"))
+    # The uri the manifest gives. `uri` of the node is set from it, and then may be inherited from the base.
+    model.given.uri = data.get("uri") or None
 
     load_model_properties(context, model, Property, data.get("properties"))
 
