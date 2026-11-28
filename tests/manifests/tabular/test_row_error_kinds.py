@@ -18,6 +18,7 @@ from spinta.manifests.tabular.helpers import (
     DuplicateDefinitionError,
     FormulaSyntaxError,
     InvalidDtypeError,
+    ManifestLevelPrefixError,
     MissingValueError,
     NoElementError,
     SourcePrepareConflictError,
@@ -82,10 +83,12 @@ def test_row_error_is_stored_with_the_code_of_its_kind(kind, text):
 
 def test_every_kind_is_a_row_error_with_its_own_code():
     # The kinds are the subclasses of `TabularReadError`, and each is listed under its own name, which is its code.
-    kinds = {kind.__name__ for kind, _ in CASES} | {NoElementError.__name__}
+    # `ManifestLevelPrefixError` is not a row error of the reader: the merge of a manifest-level prefix into its
+    # datasets stores it (see `test_uri_prefix_check.py`).
+    kinds = {kind.__name__ for kind, _ in CASES} | {NoElementError.__name__, ManifestLevelPrefixError.__name__}
     assert set(READ_ERROR_KINDS) == kinds
     assert all(issubclass(kind, TabularReadError) for kind in READ_ERROR_KINDS.values())
-    assert len(kinds) == 14
+    assert len(kinds) == 15
 
 
 def test_the_legacy_code_is_still_read_as_a_row_error():

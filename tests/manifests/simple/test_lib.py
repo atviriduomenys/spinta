@@ -15,7 +15,7 @@ import openpyxl
 import pytest
 
 import spinta.lib as lib
-from spinta.exceptions import DataTypeCannotBeUsedForNesting
+from spinta.exceptions import ParentNodeNotFound
 from spinta.lib import Spinta
 from spinta.manifests.simple.helpers import read_simple_rows
 from spinta.manifests.simple.types import SimpleManifest, SimpleManifestError
@@ -380,17 +380,40 @@ def test_on_error_gets_the_stored_errors_of_a_document_and_does_not_stop(spinta)
     assert seen == [(error, False) for error in spinta.errors(doc)]
 
 
-def test_table_stopped_by_a_row_is_reported_as_raised_and_not_written(spinta):
+# A bare `enum` row is a row that cannot be read (4.3). Its items below it are kept, so the table has them.
+BARE_ENUM_CSV = (
+    "dataset,resource,base,model,property,type,ref,source,prepare,level,access,uri,title,description\n"
+    "datasets/exp/enum,,,,,,,,,,,,,\n"
+    ",,,City,,,,,,,,,,\n"
+    ",,,,lytis,string,,,,4,open,,Lytis,\n"
+    ",,,,,enum,,,,,,,,\n"
+    ',,,,,,,V,"""Vyras""",,,,Vyras,\n'
+)
+
+
+def test_table_with_a_row_that_cannot_be_read_is_still_written(spinta):
+    # The row is reported, and the table is written with its items (3.5, rule 4).
+    doc = spinta.copy(BARE_ENUM_CSV.encode("utf-8"), "csv")
+    seen = []
+    data = spinta.copy(doc, "csv", on_error=lambda error, raised: seen.append((error["code"], raised)))
+    assert isinstance(data, bytes)
+    assert b"Vyras" in data
+    assert seen == [("MissingValueError", False)]
+
+
+def test_table_stopped_by_a_link_error_is_reported_and_not_written(spinta):
+    # A child of a row that cannot be read is a link error that raises, and its nodes are only partly linked, so
+    # the table is not written (3.5). The row itself is still reported, as an error of its element.
     doc = spinta.copy(BAD_ROW_TABLE.encode("utf-8"), "ascii")
     seen = []
     result = spinta.copy(doc, "csv", on_error=lambda error, raised: seen.append((error["code"], raised)))
     assert result is None
-    assert seen == [("DataTypeCannotBeUsedForNesting", True)]
+    assert seen == [("DataTypeCannotBeUsedForNesting", False), ("ParentNodeNotFound", True)]
 
 
-def test_table_stopped_by_a_row_is_raised_without_on_error(spinta):
+def test_table_stopped_by_a_link_error_is_raised_without_on_error(spinta):
     doc = spinta.copy(BAD_ROW_TABLE.encode("utf-8"), "ascii")
-    with pytest.raises(DataTypeCannotBeUsedForNesting):
+    with pytest.raises(ParentNodeNotFound):
         spinta.copy(doc, "csv")
 
 
@@ -442,6 +465,28 @@ def test_implied_adds_the_downgrade_as_a_comment_row(spinta):
     assert country[DATASET.index("type")] == "ref"
     assert country[DATASET.index("ref")] == "Country"
     assert comment[DATASET.index("prepare")] == 'update(type:"ref", ref:"example/Country")'
+
+
+MISSING_KEY_CSV = (
+    "dataset,resource,base,model,property,type,ref,access\n"
+    "datasets/gov/ar,,,,,,,\n"
+    ",,,Country,,,code,open\n"
+    ",,,,code,string,,open\n"
+    ",,,City,,,id,open\n"
+    ",,,,id,integer,,open\n"
+    ",,,,country,ref,Country[nope],open\n"
+    ",,,,country.code,string,,open\n"
+)
+
+
+def test_ref_with_a_key_that_is_not_in_its_model_is_reported_and_written(spinta):
+    # `nope` is not a property of `Country`. The error is reported as not raised, and the table is written (3.5).
+    doc = spinta.copy(MISSING_KEY_CSV.encode("utf-8"), "csv")
+    seen = []
+    data = spinta.copy(doc, "csv", on_error=lambda error, raised: seen.append((error["code"], raised)))
+    assert seen == [("ModelReferenceKeyNotFound", False)]
+    assert _row_of(_csv_rows(data), "country")[DATASET.index("ref")] == "Country[nope]"
+    assert spinta.copy(doc, "csv")
 
 
 def test_check_still_reports_the_missing_reference_of_the_input(spinta):

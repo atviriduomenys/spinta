@@ -2,7 +2,7 @@ from spinta import commands
 from spinta.components import Context, Model
 from spinta.exceptions import MissingRefModel, ModelReferenceKeyNotFound
 from spinta.types.datatype import Ref
-from spinta.types.helpers import replace_undeclared_ref_with_object, set_dtype_backend
+from spinta.types.helpers import replace_missing_key_with_object, replace_undeclared_ref_with_object, set_dtype_backend
 from spinta.types.ref import TYPE_REF
 
 
@@ -36,7 +36,10 @@ def link(context: Context, dtype: Ref) -> None:
         raw_refprops: list[str] = dtype.refprops
         for rprop in raw_refprops:
             if rprop not in dtype.model.flatprops:
-                raise ModelReferenceKeyNotFound(dtype, ref=rprop, model=dtype.model)
+                error = ModelReferenceKeyNotFound(dtype, ref=rprop, model=dtype.model)
+                ref_str = f"{dtype.model.name}[{','.join(raw_refprops)}]"
+                replace_missing_key_with_object(context, dtype, TYPE_REF, error, ref_str)
+                return
             refprops.append(dtype.model.flatprops[rprop])
         dtype.refprops = refprops
         dtype.explicit = True

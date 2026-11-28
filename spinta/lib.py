@@ -40,6 +40,7 @@ from spinta.manifests.simple.helpers import check_format
 from spinta.manifests.simple.implied import node_access, with_implied_cells
 from spinta.manifests.simple.include import include_documents
 from spinta.manifests.simple.merge import merge_documents
+from spinta.manifests.simple.prefixes import scope_manifest_prefixes
 from spinta.manifests.simple.schema import validate_document
 from spinta.manifests.simple.table import table_rows
 from spinta.manifests.simple.types import (
@@ -54,8 +55,6 @@ from spinta.manifests.simple.types import (
 )
 from spinta.manifests.tabular.constants import DATASET
 from spinta.manifests.tabular.helpers import (
-    READ_ERROR_KINDS,
-    TabularReadError,
     _read_ascii_tabular_manifest,
     _read_tabular_manifest_rows,
     _read_xlsx_manifest,
@@ -121,14 +120,16 @@ class _CopyRun:
     """The result of a copy, and the errors it reports (3.5).
 
     `output` is what `copy` returns, `None` when a table could not be written.
-    `reports` are the errors of the run, in order, each with whether it stopped
-    the run. `stop` is the exception of that error: `copy` raises it when there
-    is no `on_error` and nothing was written.
+    `reports` are the errors of the run, in order, each with whether it was raised
+    by the reader. `stop` is the exception of the error that stopped the run.
+    `copy` raises `stop` when there is no `on_error`, and the run is a table that
+    was not written, or a table with a row that the reader could not read (`raises`).
     """
 
     output: Any
     reports: list[tuple[ManifestError, bool]]
     stop: Exception | None
+    raises: bool = False
 
 
 class Spinta:
@@ -239,12 +240,15 @@ class Spinta:
 
         Errors do not raise. Each error of the run is passed to `on_error(error,
         raised)`, in order: the errors stored in a `simple` result, or the errors
-        found while writing a table. `raised` is true for the error that stopped
-        a table (a row that cannot be read, a link error). Then nothing is
-        written and the result is `None`. A row that makes no element (a prefix
-        without a name, for example) is reported, not raised, and the table is
-        still written. Without `on_error` that error is raised
-        instead, as `spinta copy` did (3.5, rule 4).
+        found while writing a table. A row that cannot be read is reported, and
+        the table is still written: its element is kept with its errors. Only a
+        link error that raises stops a table: then nothing is written and the
+        result is `None`. `raised` is true for the read error that the reader
+        raised, the one that `spinta copy` exits with status 1 for. A row that
+        makes no element (a prefix without a name, for example) is reported, not
+        raised, and the table is still written. Without `on_error` the error
+        that stopped the table, or the read error that the reader raised, is
+        raised instead, as `spinta copy` did (3.5, rule 4).
 
         `jsonld` writes the JSON-LD context documents of the manifest (10.13, 10.15), as canonical JSON. Each key of
         the result is a model name, and each value is that model's context document. `dataset` limits the models to
@@ -332,9 +336,8 @@ class Spinta:
         """`spinta copy FILE... -o OUTPUT`: each file is read to `simple` (3.5, rule 2), then the documents are written.
 
         `files` are `(path, input format)` pairs; a `None` format is detected from the path. A row that cannot
-        be read stops a table output before anything is written, so its `output` is `None` (3.5, rule 4). A
-        `simple` output keeps every element (4.10), so it is written with its errors. `base` is the `-b`
-        default bases, see `copy`.
+        be read is reported as raised, and the table is written all the same (3.5, rule 4). A `simple` output keeps
+        every element (4.10), so it is written with its errors. `base` is the `-b` default bases, see `copy`.
         """
         with self._lock:
             options = _copy_checked(
@@ -353,8 +356,6 @@ class Spinta:
             bases = self._default_bases(base, base_visibility)
             reads = [self._read_with_stop(path, fmt, rename_duplicates=rename_duplicates) for path, fmt in files]
             stop = next((error for _, error in reads if error is not None), None)
-            if stop is not None and format != "simple":
-                return _report(_CopyRun(None, [(_as_error(stop), True)], stop), on_error)
             docs = [doc for doc, _ in reads]
             if options["implied"] and len(docs) > 1:
                 # Several inputs are one manifest: their `implied` is derived for the merged set, as `copy` to
@@ -367,7 +368,11 @@ class Spinta:
                     doc if (fmt or _detect_format(path)) == "simple" else self._simple_run(doc, None).output
                     for doc, (path, fmt) in zip(docs, files)
                 ]
-            return _report(self._write_docs(docs, format, options, stop, bases=bases, include=include), on_error)
+            run = self._write_docs(docs, format, options, stop, bases=bases, include=include)
+            if stop is not None and format != "simple":
+                # The reader stopped at a row or a file, but the table is written all the same (3.5, rule 4).
+                run = _with_read_stop(run, stop)
+            return _report(run, on_error)
 
     def _write_docs(
         self,
@@ -501,14 +506,17 @@ class Spinta:
             rename_duplicates=rename_duplicates,
             default_bases=bases,
         )
-        # A row that makes no element (a prefix without a name, for example) is reported, not raised. It has no
-        # node, so the rest of the table is still written.
-        problems = [(read_error(p.code, p.message, index_of_line(p.line)), False) for p in loaded.log.table.problems]
-        stop = _load_stop(loaded)
+        # The read errors are reported, and none of them stops the table: a row that makes no element (a prefix without
+        # a name, for example) has no node, and a row that cannot be read keeps its element, with its errors (3.5,
+        # rule 4). They are the errors of the reader found again in this run, and the stored ones that it does not
+        # find again (4.10), as `check` has them.
+        reads = _stored_errors(_with_errors(doc, loaded.log, []))
+        reports = [(error, False) for error in reads]
+        stop = _link_stop(loaded)
         if stop is not None:
             # The nodes are only partly linked, so they cannot be written. The error that stopped the run is
             # returned, as the CLI raised it before (3.5).
-            return _CopyRun(None, problems + [(_as_error(stop), True)], stop)
+            return _CopyRun(None, reports + [(_as_error(stop), True)], stop)
 
         context, manifest = loaded.context, loaded.manifest
         if format_names:
@@ -538,7 +546,7 @@ class Spinta:
             output = render_jsonld_manifest(context, manifest, dataset=dataset, model=model)
         else:
             output = render_rdf_manifest(context, manifest, access=acc, dataset=dataset)
-        return _CopyRun(output, problems + [(manifest_error(e), False) for e in loaded.collector.errors], None)
+        return _CopyRun(output, reports + [(manifest_error(e), False) for e in loaded.collector.errors], None)
 
     def check(
         self,
@@ -681,14 +689,16 @@ class Spinta:
             doc = _parse_json(text, name)
             check_format(doc)
             validate_document(doc)
-            return doc, None
+            return scope_manifest_prefixes(doc), None
 
-        doc = tabular_to_simple(
-            _tabular_rows(fmt, name, text, data),
-            type=fmt,
-            version=self.version,
-            source=name,
-            rename_duplicates=rename_duplicates,
+        doc = scope_manifest_prefixes(
+            tabular_to_simple(
+                _tabular_rows(fmt, name, text, data),
+                type=fmt,
+                version=self.version,
+                source=name,
+                rename_duplicates=rename_duplicates,
+            )
         )
         if not _stored_errors(doc):
             return doc, None
@@ -708,7 +718,7 @@ def _included_documents(include: Sequence[SimpleManifest]) -> list[SimpleManifes
             )
         validate_document(item)
         check_format(item)
-        docs.append(item)
+        docs.append(scope_manifest_prefixes(item))
     return docs
 
 
@@ -747,7 +757,7 @@ def _checked_documents(manifest: Any) -> list[SimpleManifest]:
     for doc in docs:
         validate_document(doc)
         check_format(doc)
-    return docs
+    return [scope_manifest_prefixes(doc) for doc in docs]
 
 
 def _carry_default_base_errors(doc: SimpleManifest, matched: SimpleManifest) -> None:
@@ -802,26 +812,29 @@ def _first_read_error(
     return None
 
 
-def _load_stop(loaded: LoadedDocument) -> Exception | None:
-    """The error that stopped a rendered run (3.5): an element that cannot be read or linked.
-
-    A row that makes no element is a problem of the table, not a stop: it is reported by `_render`.
-    """
-    table = loaded.log.table
-    for element in table.elements:
-        if element.errors:
-            code, message, _ = element.errors[0]
-            kind = READ_ERROR_KINDS.get(code)
-            if kind is not None:
-                return kind(message)
-            # Another `BaseError` that the reader raised keeps its class, so it keeps its code.
-            for _, error in loaded.log.errors:
-                if type(error).__name__ == code:
-                    return error
-            return TabularReadError(message)
+def _link_stop(loaded: LoadedDocument) -> Exception | None:
+    """The link error that stopped a rendered run (3.5). Its nodes are only partly linked, so the table is not written."""
     if loaded.collector.raised:
         return loaded.collector.raised[0]
     return None
+
+
+def _with_read_stop(run: _CopyRun, stop: Exception) -> _CopyRun:
+    """`run` with the error that the reader raised flagged as raised (3.5, rule 4).
+
+    The reader stops at the first row that cannot be read, so the first report with its code is that row. The
+    reader's error often has no line, so the index is not compared. One that the render does not report again (a
+    file without a header, for example) is added first.
+    """
+    error = _as_error(stop)
+    reports = list(run.reports)
+    for i, (report, _) in enumerate(reports):
+        if report["code"] == error["code"]:
+            reports[i] = (report, True)
+            break
+    else:
+        reports.insert(0, (error, True))
+    return _CopyRun(run.output, reports, stop, raises=True)
 
 
 def _given_table(
@@ -1046,7 +1059,7 @@ def _simple_reports(doc: SimpleManifest, stop: Exception | None) -> list[tuple[M
 def _report(run: _CopyRun, on_error: Callable[[ManifestError, bool], None] | None) -> Any:
     """Pass the errors of `run` to `on_error`. Without a handler, the error that stopped a table is raised."""
     if on_error is None:
-        if run.output is None and run.stop is not None:
+        if run.stop is not None and (run.output is None or run.raises):
             raise run.stop
         return run.output
     for error, raised in run.reports:

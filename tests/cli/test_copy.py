@@ -1709,6 +1709,28 @@ def test_copy_to_simple_json_exits_1_on_a_row_that_cannot_be_read(context: Conte
     assert (tmp_path / "out.simple.json").exists()
 
 
+@mark.parametrize("output, item", [("out.mmd", "<<enumeration>>"), ("out.csv", "Vyras")])
+def test_copy_table_with_a_row_that_cannot_be_read_writes_the_output(context: Context, rc, cli, tmp_path, output, item):
+    # A bare `enum` row is reported and does not stop the table: the output is written with the items below it, and
+    # the run exits 1 as it does for any row that cannot be read (3.5, rule 4).
+    (tmp_path / "manifest.csv").write_text(
+        "dataset,resource,base,model,property,type,ref,source,prepare,level,access,uri,title,description\n"
+        "datasets/exp/enum,,,,,,,,,,,,,\n"
+        ",,,City,,,,,,,,,,\n"
+        ",,,,lytis,string,,,,4,open,,Lytis,\n"
+        ",,,,,enum,,,,,,,,\n"
+        ',,,,,,,V,"""Vyras""",,,,Vyras,\n',
+        encoding="utf-8",
+    )
+
+    result = cli.invoke(rc, ["copy", "-o", tmp_path / output, tmp_path / "manifest.csv"], fail=False)
+
+    assert result.exit_code == 1
+    assert "At least source or prepare must be specified for an enum." in result.stderr
+    assert "Total errors: 1" in result.stderr
+    assert item in (tmp_path / output).read_text(encoding="utf-8")
+
+
 _BASE_LOCN = striptable("""
     d    | r | b | m       | property | type    | ref | uri
     locn |   |   |         |          |         |     |

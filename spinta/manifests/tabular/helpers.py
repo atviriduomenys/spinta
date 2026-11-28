@@ -242,6 +242,14 @@ class DuplicateDefinitionError(TabularReadError):
     """A name, an id or a value is already defined in its scope, so this row defines it a second time."""
 
 
+class ManifestLevelPrefixError(TabularReadError):
+    """A prefix is declared at the manifest level, not in a dataset (3.1).
+
+    It is collected and reported, not raised. The prefix is merged into each dataset of its manifest, where the
+    dataset's own prefix of the same name overrides it. The table is written.
+    """
+
+
 class UnsupportedInContextError(TabularReadError):
     """A kind of row is not supported in the context it is in, for example updates in a table that has none."""
 

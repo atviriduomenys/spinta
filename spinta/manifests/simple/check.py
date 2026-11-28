@@ -34,7 +34,7 @@ from spinta.manifests.simple.implied import implied_of_document
 from spinta.manifests.simple.schema import validate_document
 from spinta.manifests.simple.types import MANIFEST_TYPE, SPINTA_KEY, ManifestError, SimpleManifest
 from spinta.manifests.tabular.elements import Element
-from spinta.manifests.tabular.helpers import TabularReadLog, _read_tabular_manifest_rows
+from spinta.manifests.tabular.helpers import ManifestLevelPrefixError, TabularReadLog, _read_tabular_manifest_rows
 
 Key = tuple[str, str]
 
@@ -218,9 +218,12 @@ def _has_read_errors(doc: SimpleManifest, loaded: LoadedDocument) -> bool:
     command before.
     """
     found = {(e["code"], e["message"]) for e in _run_errors(loaded)}
-    # A read error is always an error (`read_error`). A warning, such as `UnresolvedReference`, never is.
+    # A read error is always an error (`read_error`). A warning, such as `UnresolvedReference`, never is. A manifest
+    # level prefix is collected and reported, and the document is written (3.1), so it does not stop the command.
     return any(
-        error["severity"] == "error" and (error["code"], error["message"]) not in found
+        error["severity"] == "error"
+        and error["code"] != ManifestLevelPrefixError.__name__
+        and (error["code"], error["message"]) not in found
         for element in _all_elements(doc)
         for error in element["errors"]
     )

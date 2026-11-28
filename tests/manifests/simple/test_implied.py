@@ -371,7 +371,7 @@ EXPECTED_51 = {
 EXPECTED_52 = {
     ("ns", "datasets/gov"): {"name": "datasets/gov"},
     ("backend", "lt_db"): {"name": "lt_db", "dsn": "sqlite://"},
-    ("prefix", "schema"): {"name": "schema"},
+    ("prefix", "datasets/gov/example/schema"): {"name": "schema"},
     ("prefix", "datasets/gov/example/dct"): {"name": "dct"},
     ("dataset", "datasets/gov/example"): {"name": "datasets/gov/example", "level": 4, "access": "open", "count": 2},
     ("lang", "datasets/gov/example/lt"): {"name": "lt"},

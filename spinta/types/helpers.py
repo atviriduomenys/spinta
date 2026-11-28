@@ -10,7 +10,7 @@ from spinta.components import Base, Config, Context, Model, Property
 from spinta.core.enums import Access, Level, load_level
 from spinta.dimensions.comments.components import Comment, CommentGiven
 from spinta.dimensions.scope.components import Scope
-from spinta.exceptions import BackendNotFound, InvalidName, UnresolvedReference
+from spinta.exceptions import BackendNotFound, BaseError, InvalidName, UnresolvedReference
 from spinta.types import TYPE_OBJECT
 from spinta.utils.naming import is_valid_model_name, is_valid_property_name
 
@@ -102,6 +102,25 @@ def _report_unresolved_reference(context: Context, error: UnresolvedReference) -
         manager.handle_error(error)
         return True
     return False
+
+
+def replace_missing_key_with_object(
+    context: Context,
+    dtype: DataType,
+    original_type: str,
+    error: BaseError,
+    ref_str: str,
+) -> None:
+    """A `ref` whose key is not in its model is made an `object` (level 2), and `error` is reported (3.5, rule 4).
+
+    The error is stored when errors are collected, and the table is written. Otherwise it is raised, as before.
+    `ref_str` is the reference that was given, for the comment (see `downgrade_to_object`).
+    """
+    manager = context.get("error_manager")
+    if not manager.collect:
+        raise error
+    manager.handle_error(error)
+    downgrade_to_object(context, dtype.prop, original_type, ref_str)
 
 
 def replace_undeclared_ref_with_object(

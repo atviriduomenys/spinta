@@ -12,6 +12,7 @@ import pytest
 from spinta.lib import Spinta
 
 ADDR = "datasets/gov/rc/ar/uapi/addr"
+OTHER = "datasets/gov/rc/ar/uapi/other"
 
 DCT = "http://purl.org/dc/terms/"
 LOCN = "http://www.w3.org/ns/locn#"
@@ -160,7 +161,8 @@ def test_known_prefix_needs_no_declaration(spinta):
     assert errors == []
 
 
-def test_manifest_prefix_is_declared_for_every_dataset(spinta):
+def test_manifest_prefix_is_an_error_and_is_merged_into_its_dataset(spinta):
+    # A prefix at the manifest level is reported, and it is merged into the dataset, so the `uri` is declared (3.1).
     errors = _check(
         spinta,
         table(
@@ -171,7 +173,60 @@ def test_manifest_prefix_is_declared_for_every_dataset(spinta):
         ),
     )
 
-    assert errors == []
+    assert _codes(errors) == ["ManifestLevelPrefixError"]
+
+
+def test_manifest_prefix_is_merged_into_each_dataset_of_its_manifest(spinta):
+    errors = _check(
+        spinta,
+        table(
+            dict(type="prefix", ref="dct", uri=DCT),
+            dict(dataset=ADDR),
+            dict(model="City", ref="id", uri="dct:Thing"),
+            dict(property="id", type="integer"),
+            dict(dataset=OTHER),
+            dict(model="Town", ref="id", uri="dct:Thing"),
+            dict(property="id", type="integer"),
+        ),
+    )
+
+    assert _codes(errors) == ["ManifestLevelPrefixError"]
+
+
+def test_dataset_prefix_overrides_the_manifest_prefix_of_its_name(spinta):
+    doc = spinta.copy(
+        table(
+            dict(type="prefix", ref="dct", uri=DCT),
+            dict(dataset=ADDR),
+            dict(type="prefix", ref="dct", uri="https://example.com/dct/"),
+            dict(model="City", ref="id", uri="dct:Thing"),
+            dict(property="id", type="integer"),
+            dict(dataset=OTHER),
+            dict(model="Town", ref="id", uri="dct:Thing"),
+            dict(property="id", type="integer"),
+        ).encode("utf-8"),
+        "csv",
+    )
+
+    assert doc["prefix"][f"{ADDR}/dct"]["given"]["uri"] == "https://example.com/dct/"
+    assert doc["prefix"][f"{OTHER}/dct"]["given"]["uri"] == DCT
+    assert f"{ADDR}/dct" in doc["prefix"] and "dct" not in doc["prefix"]
+
+
+def test_manifest_prefixes_of_two_files_do_not_conflict(spinta):
+    # Each file is merged into its own datasets, so the same name at the manifest level of both is not a conflict.
+    first = spinta.copy(
+        table(dict(type="prefix", ref="nuost", uri="https://a.example/"), dict(dataset=ADDR)).encode("utf-8"), "csv"
+    )
+    second = spinta.copy(
+        table(dict(type="prefix", ref="nuost", uri="https://b.example/"), dict(dataset=OTHER)).encode("utf-8"), "csv"
+    )
+
+    doc = spinta.copy([first, second])
+
+    assert doc["prefix"][f"{ADDR}/nuost"]["given"]["uri"] == "https://a.example/"
+    assert doc["prefix"][f"{OTHER}/nuost"]["given"]["uri"] == "https://b.example/"
+    assert "nuost" not in doc["prefix"]
 
 
 def test_prefix_of_another_dataset_is_not_declared(spinta):
@@ -226,3 +281,20 @@ def test_declared_prefix_of_a_model_with_no_dataset(spinta):
     )
 
     assert errors == []
+
+
+def test_merged_prefix_is_written_under_its_dataset_and_reads_back_without_error(spinta):
+    # The table has the prefix under its dataset, not at the manifest level, so it reads back with no error.
+    text = table(
+        dict(type="prefix", ref="dct", uri=DCT),
+        dict(dataset=ADDR),
+        dict(model="City", ref="id", uri="dct:Thing"),
+        dict(property="id", type="integer"),
+    )
+    written = spinta.copy(spinta.copy(text.encode("utf-8"), "csv"), "csv").decode("utf-8")
+
+    lines = written.splitlines()
+    dataset_line = next(i for i, line in enumerate(lines) if line.startswith(f",{ADDR},"))
+    prefix_line = next(i for i, line in enumerate(lines) if ",prefix," in line)
+    assert prefix_line == dataset_line + 1
+    assert _codes(_check(spinta, written)) == []

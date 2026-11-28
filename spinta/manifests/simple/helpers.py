@@ -214,6 +214,10 @@ def row_order(doc: SimpleManifest) -> list[Key]:
             anchor = row_parent(key)
             if anchor is None:
                 value = (sys.maxsize,) + seq[key]
+            elif anchor in indexed and key[0] == "prefix" and anchor[0] == "dataset":
+                # A prefix of a dataset is read while the dataset is open, so it comes right after the dataset's
+                # row, before its models (4.8). A merged prefix (3.1) has no index of its own.
+                value = (rows[anchor]["index"], 0) + seq[key]
             elif anchor in indexed:
                 value = (last[anchor], -depth(anchor)) + seq[key]
             else:
