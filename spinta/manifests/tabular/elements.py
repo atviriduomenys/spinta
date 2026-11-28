@@ -391,10 +391,29 @@ def _describe_comment(table: ElementTable, owner: Element | None, row: dict[str,
     return _make(table, "comment", _join(owner.path, f"#{owner.comments}"), owner, line, row)
 
 
+def _open_enum(state: Any) -> Any | None:
+    """The reader of the bare `enum` row that a row with an empty `type` continues, or `None`.
+
+    An opener has no element, since it has no item. It is the nearest reader on the stack that is not an append, and
+    the reader does the same: every row below an opener is one of its items (`EnumReader.append`).
+    """
+    for reader in reversed(state.stack):
+        if getattr(reader, "type", None) == "append":
+            continue
+        if getattr(reader, "type", None) == "enum" and getattr(reader, "element", None) is None:
+            return reader
+        return None
+    return None
+
+
 def _describe_continuation(table: ElementTable, state: Any, row: dict[str, str], line: str) -> Element | None:
     """A row with an empty `type` (4.3): it continues the element above it."""
     if not any(str(v or "").strip() for v in row.values()):
         return None  # a blank row is not an element (4.3)
+    opener = _open_enum(state)
+    if opener is not None:
+        # An item of the inline enum that the opener opened, not an append of the property above it.
+        return _describe_enum(table, _owner(state), getattr(opener, "name", None), row, line)
     target = _top(state)
     while target is not None and target.type == "append":
         target = target.parent

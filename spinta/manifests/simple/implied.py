@@ -32,10 +32,10 @@ from spinta.core.enums import Access
 from spinta.manifests.simple.types import MANIFEST_TYPE, SPINTA_KEY, SimpleManifest
 from spinta.manifests.simple.uri import UriContext
 from spinta.manifests.tabular.elements import escape
-from spinta.manifests.tabular.helpers import _parse_dtype_string, combine_source_prepare
+from spinta.manifests.tabular.helpers import SourceNotCombinable, _parse_dtype_string, combine_source_prepare
 from spinta.types.datatype import Array, ArrayBackRef, BackRef, Denorm, Inherit, Object, Ref
 from spinta.types.text.components import Text
-from spinta.utils.enums import get_enum_by_name
+from spinta.utils.enums import find_enum_by_name, get_enum_by_name
 from spinta.utils.schema import NotAvailable
 
 Key = tuple[str, str]
@@ -219,8 +219,10 @@ class _Env:
             return self._access[key]
         element = self.elements.get(key)
         given = element.get("given") if element else None
-        if given and given.get("access"):
-            value = get_enum_by_name(Access, given["access"]).name
+        # A given cell that names no access is not used here: the reader reports it on the element (4.10).
+        member = find_enum_by_name(Access, given.get("access")) if given else None
+        if member is not None:
+            value = member.name
         elif (inherited := self._inherited_access(key)) is not None:
             value = inherited
         else:
@@ -242,9 +244,14 @@ class _Env:
         return value.name if isinstance(value, Access) else get_enum_by_name(Access, value).name
 
     def given_access(self, key: Key) -> str | None:
-        """The access cell of an element, as written, or `null` (4.6 `access` L of a comment)."""
+        """The access cell of an element, as written, or `null` (4.6 `access` L of a comment).
+
+        A cell that names no access is `null` here. The reader reports it on the element (4.10), so it is not an
+        error of the document as a whole.
+        """
         given = self.elements[key].get("given") or {}
-        return get_enum_by_name(Access, given["access"]).name if given.get("access") else None
+        member = find_enum_by_name(Access, given.get("access"))
+        return member.name if member is not None else None
 
 
 # Builders: each returns the `implied` dict of an element (4.6), with every key of its type.
@@ -488,7 +495,12 @@ def _append(key, element, found, env):
     parent = element["parent"]
     if parent is not None and parent["type"] == "property":
         # A property has one formula: the source cell is folded into it (4.6, as `combine_source_prepare`).
-        prepare = _parse(combine_source_prepare(given.get("source"), given.get("prepare")))
+        try:
+            combined = combine_source_prepare(given.get("source"), given.get("prepare"))
+        except SourceNotCombinable:
+            # The reader reports the row (4.10), its prepare is not folded into the property.
+            combined = None
+        prepare = _parse(combined)
         return {"name": None, "source": None, "prepare": prepare}
     return {"name": None, "source": given.get("source"), "prepare": _parse(given.get("prepare"))}
 

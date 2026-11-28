@@ -97,6 +97,7 @@ from spinta.spyna import SpynaAST
 from spinta.types.datatype import Array, ArrayBackRef, BackRef, DataType, Denorm, ExternalRef, Inherit, Object, Ref
 from spinta.types.text.components import Text
 from spinta.utils.data import take
+from spinta.utils.enums import find_enum_by_name
 from spinta.utils.schema import NA, NotAvailable
 
 log = logging.getLogger(__name__)
@@ -723,13 +724,28 @@ def _resolve_dtype(reader: TabularReader, row: dict) -> dict:
     return dtype
 
 
+class SourceNotCombinable(ValueError):
+    """The source of an append row cannot be folded into the prepare of its property (4.6)."""
+
+    def __init__(self, source: str, prepare: str) -> None:
+        super().__init__(
+            f"Source {source!r} cannot be combined with prepare {prepare!r}, which is not a function call."
+        )
+
+
 def combine_source_prepare(source, prepare):
+    """The prepare with the source as the first argument of its first call.
+
+    Raises `SourceNotCombinable` when the source is given and the prepare has no call to take it.
+    """
     result = prepare
     if source:
         if result:
             split = result.split(".")
             formula = split[0]
             split_formula = formula.split("(")
+            if len(split_formula) < 2:
+                raise SourceNotCombinable(source, prepare)
             formatted = source.replace('"', '\\"').replace("'", "\\'")
 
             if split_formula[1].strip() == ")":
@@ -1376,6 +1392,14 @@ def _check_if_property_already_set(reader: PropertyReader, given_type: str, full
     return base
 
 
+def _continued_reader(state: State) -> TabularReader | None:
+    """The reader that a row with an empty `type` continues: the nearest one on the stack that is not an append."""
+    for reader in reversed(state.stack):
+        if not isinstance(reader, AppendReader):
+            return reader
+    return None
+
+
 class AppendReader(TabularReader):
     type: str = "append"
     data: ManifestRow
@@ -1383,6 +1407,13 @@ class AppendReader(TabularReader):
     def read(self, row: ManifestRow) -> None:
         self.name = row[REF]
         self.data = row
+        # A property takes the source of this row into its prepare when the row is left (see `PropertyReader.append`).
+        # A prepare that cannot take it is an error of this row, so it is checked here, before the row is pushed.
+        if isinstance(_continued_reader(self.state), PropertyReader):
+            try:
+                combine_source_prepare(row["source"], row["prepare"])
+            except SourceNotCombinable as e:
+                self.error(str(e))
 
     def release(self, reader: TabularReader = None) -> bool:
         return True
@@ -1572,6 +1603,9 @@ class EnumReader(TabularReader):
     type: str = "enum"
     data: EnumRow
     name: str = None
+    # The error of a bare `enum` row (4.3). It is raised when the enum is left, so the items below the row are read
+    # as items of the enum, and the output keeps them.
+    opener_error: str = None
 
     def read(self, row: ManifestRow) -> None:
         if row[REF]:
@@ -1588,6 +1622,7 @@ class EnumReader(TabularReader):
                 row[DESCRIPTION],
             ]
         ):
+            self.opener_error = "At least source or prepare must be specified for an enum."
             return
 
         # FIXME AST should be handled by Env
@@ -1636,6 +1671,9 @@ class EnumReader(TabularReader):
         enum[source] = self.data
 
     def append(self, row: ManifestRow) -> None:
+        # A blank row is not an item (4.3). It is not a bare `enum` row either, so it must not set `opener_error`.
+        if not any(str(v or "").strip() for v in row.values()):
+            return
         self.read(row)
 
     def release(self, reader: TabularReader = None) -> bool:
@@ -1645,7 +1683,8 @@ class EnumReader(TabularReader):
         pass
 
     def leave(self) -> None:
-        pass
+        if self.opener_error:
+            self.error(self.opener_error)
 
     def _get_node_data(self) -> PropertyRow:
         node: TabularReader = (
@@ -1775,13 +1814,21 @@ class CommentReader(TabularReader):
             }
         )
 
+    def _check_access(self, row: ManifestRow) -> None:
+        # The access cell names an Access (4.5). A value that does not is an error of its row (4.10).
+        value = row[ACCESS]
+        if value and find_enum_by_name(Access, value) is None:
+            self.error(f"Unknown access {value!r}.")
+
     def read(self, row: ManifestRow) -> None:
         # Stored in `enter`, when the reader is pushed. By then the rows read
         # before it are released, so a continuation row (see `append`) that
         # comes before it is stored first and the order of rows is kept.
+        self._check_access(row)
         self.comment_row = row
 
     def append(self, row: ManifestRow) -> None:
+        self._check_access(row)
         self._store(row)
 
     def release(self, reader: TabularReader = None) -> bool:

@@ -18,6 +18,18 @@ def get_enum_by_name(enum: type[E], value: str) -> E:
     raise Exception(f"Unknown value {value!r}.")
 
 
+def find_enum_by_name(enum: type[E], value: str | None) -> E | None:
+    """The member of `enum` named `value`, or `None` when there is none.
+
+    For a cell that a reader keeps as written: the reader reports a value that is not a name, so the caller
+    only needs to know that it has no member.
+    """
+    for item in enum:
+        if item.name == value:
+            return item
+    return None
+
+
 def get_enum_by_value(enum: type[E], value: Any) -> E:
     for item in enum:
         if item.value == value:

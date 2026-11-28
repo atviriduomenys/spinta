@@ -22,7 +22,7 @@ from spinta.manifests.simple.helpers import row_order, simple_rows
 from spinta.manifests.simple.schema import document_columns
 from spinta.manifests.simple.types import MANIFEST_TYPE, SPINTA_KEY, SimpleManifest
 from spinta.manifests.tabular.constants import DATASET
-from spinta.utils.enums import get_enum_by_name
+from spinta.utils.enums import find_enum_by_name
 
 Key = tuple[str, str]
 
@@ -130,8 +130,10 @@ def _access(key: Key, elem: dict[str, Any], effective: Mapping[Key, Access]) -> 
     if key in effective:
         return effective[key]
     for values in (elem.get("implied"), elem.get("given")):
-        if values and values.get("access"):
-            return get_enum_by_name(Access, values["access"])
+        # A given cell that names no access is not an access here: the reader reports it (4.10).
+        member = find_enum_by_name(Access, values.get("access")) if values else None
+        if member is not None:
+            return member
     return None
 
 
