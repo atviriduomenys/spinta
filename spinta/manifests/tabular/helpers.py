@@ -2510,6 +2510,68 @@ def _text_to_tabular(prop):
         )
 
 
+def inherited_uris(context: Context, manifest: Manifest) -> dict[tuple[str, str], str]:
+    """The `uri` of each model and property of the nodes, by the `(type, path)` of the element (3.1).
+
+    A node's uri is the one it gives, or the one it inherits from its base (`inherit`). A table with `implied` writes
+    it in the `uri` cell that has no given value. The key of a property is the path of its model and its place, as
+    in `simple`.
+    """
+    found: dict[tuple[str, str], str] = {}
+    for model in commands.get_models(context, manifest).values():
+        if model.uri:
+            found[("model", model.name)] = model.uri
+        for prop in model.properties.values():
+            if prop.uri:
+                found[("property", f"{model.name}/{prop.place}")] = prop.uri
+    return found
+
+
+def added_prefix_rows(
+    context: Context, manifest: Manifest, present: set[tuple[str, str]]
+) -> dict[tuple[str, str], list[ManifestRow]]:
+    """The prefixes of each dataset that are not in the document, by the `(type, path)` of the dataset (3.1, 4.8).
+
+    Inheritance adds a prefix to the dataset of a model whose inherited CURIE uses it (see `spinta.manifests.inherit`).
+    The prefix is not a row of the input, so a table writes it only with `implied`, after its dataset row. `present`
+    are the `(type, path)` of the prefix elements of the document.
+    """
+    found: dict[tuple[str, str], list[ManifestRow]] = {}
+    for dataset in commands.get_datasets(context, manifest).values():
+        added = {
+            name: prefix
+            for name, prefix in (dataset.prefixes or {}).items()
+            if ("prefix", f"{dataset.name}/{name}") not in present
+        }
+        rows = list(_prefixes_to_tabular(added))
+        if rows:
+            found[("dataset", dataset.name)] = rows
+    return found
+
+
+def downgrade_rows(context: Context, manifest: Manifest) -> dict[tuple[str, str], list[ManifestRow]]:
+    """The comment rows that a downgrade adds (3.4), by the `(type, path)` of the element they belong to.
+
+    A reference that is not in the manifest is downgraded to an object, and the property gets an `update(...)`
+    comment; a base that is not in the manifest gets an `insert(...)` comment on its model. Both have no `id`, so
+    they are told apart from the comments of the input. A table with `implied` writes them (3.1, 4.8).
+    """
+    found: dict[tuple[str, str], list[ManifestRow]] = {}
+
+    def is_downgrade(comment: Comment) -> bool:
+        return comment.id is None and comment.parent in ("type", "base")
+
+    for model in commands.get_models(context, manifest).values():
+        rows = [row for c in model.comments or [] if is_downgrade(c) for row in _comments_to_tabular([c])]
+        if rows:
+            found[("model", model.name)] = rows
+        for prop in model.properties.values():
+            rows = [row for c in prop.comments or [] if is_downgrade(c) for row in _comments_to_tabular([c])]
+            if rows:
+                found[("property", f"{model.name}/{prop.place}")] = rows
+    return found
+
+
 def _comments_to_tabular(
     comments: list[Comment] | None,
     *,

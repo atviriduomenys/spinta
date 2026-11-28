@@ -19,6 +19,7 @@ sets, given or inherited, so an inherited value is in `implied` and not in `give
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -527,6 +528,22 @@ def uri_context(context, manifest) -> UriContext:
     return UriContext(manifest, datasets=commands.get_datasets(context, manifest), uri=config.uri)
 
 
+def node_access(context, manifest) -> dict[Key, Access]:
+    """The effective access of each node of the document, as the nodes give it (`link_access_param`).
+
+    A table filters on it (`copy --access`) and sorts on it (`--order-by access`). It is not always the `access` of
+    `implied`, which takes the private default and not the configured one, so the two are not mixed.
+    """
+    out: dict[Key, Access] = {}
+    for key, found in _index(context, manifest).items():
+        value = getattr(found.node, "access", None)
+        if isinstance(value, Access):
+            out[key] = value
+        elif isinstance(value, str) and value:
+            out[key] = get_enum_by_name(Access, value)
+    return out
+
+
 def implied_of_document(context, manifest, doc: SimpleManifest) -> dict[Key, dict[str, Any] | None]:
     """The `implied` of every element of `doc`, loaded as `manifest` (4.6).
 
@@ -559,11 +576,15 @@ IMPLIED_CELLS = ("title", "description", "eli", "status", "visibility", "access"
 _IMPLIED_CELL_TYPES = ("dataset", "model", "property")
 
 
-def with_implied_cells(doc: SimpleManifest) -> SimpleManifest:
+def with_implied_cells(doc: SimpleManifest, uris: Mapping[tuple[str, str], str] | None = None) -> SimpleManifest:
     """A copy of `doc` where each cell of `IMPLIED_CELLS` with no given value takes the element's `implied` value.
 
     For a table output with `copy --implied` (`Spinta.copy(implied=True)`). A given value is never replaced (5.9). An
     element with no `implied`, or with `null` for a cell, keeps the cell empty. `doc` is not changed.
+
+    `uris` are the uris that a model or a property inherits from its base, by the key of the element (see
+    `spinta.manifests.tabular.helpers.inherited_uris`). Such a uri fills the `uri` cell that has no given value. The
+    URI that `implied` derives (a dict of concept and object) is not written.
 
     The `implied` of `doc` is the one it was written with, so it is only right without the bases of the run that
     writes it: a base of the run changes the values that `implied` derives, such as the access of a property. The
@@ -580,12 +601,17 @@ def with_implied_cells(doc: SimpleManifest) -> SimpleManifest:
                 if given.get(name) in (None, "") and implied.get(name) not in (None, ""):
                     given[name] = implied[name]
                     filled.add(name)
+    for (type_, path), uri in (uris or {}).items():
+        element = (out.get(type_) or {}).get(path)
+        if element and element.get("given") and element["given"].get("uri") in (None, ""):
+            element["given"]["uri"] = uri
+            filled.add("uri")
 
     # A given key must be a column of the document (4.3). A cell that the input has no column for is added to the
     # first manifest, as the output has the same header whatever the input had.
     manifests = list(out[MANIFEST_TYPE].values())
     columns = {column for manifest in manifests for column in manifest["columns"]}
-    missing = [name for name in IMPLIED_CELLS if name in filled and name not in columns]
+    missing = [name for name in (*IMPLIED_CELLS, "uri") if name in filled and name not in columns]
     if missing:
         manifests[0]["columns"].extend(missing)
     return out

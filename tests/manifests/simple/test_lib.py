@@ -401,6 +401,54 @@ def test_table_reports_its_warnings_and_is_still_written(spinta):
     assert seen == [("UnresolvedReference", False)]
 
 
+# The input of `.tmp/keep_probe/m.csv`: a `ref` to a model that the input does not have (3.4).
+MISSING_REF_ROWS = [
+    {"dataset": "example"},
+    {"model": "Person"},
+    {"property": "name", "type": "string"},
+    {"property": "country", "type": "ref", "ref": "Country"},
+]
+
+
+def _missing_ref_csv() -> bytes:
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=DATASET, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(MISSING_REF_ROWS)
+    return out.getvalue().encode("utf-8")
+
+
+def _row_of(rows, property_):
+    return next(row for row in rows if row[DATASET.index("property")] == property_)
+
+
+def test_downgraded_ref_keeps_its_given_cell_in_a_table(spinta):
+    doc = spinta.copy(_missing_ref_csv(), "csv")
+    rows = _csv_rows(spinta.copy(doc, "csv"))
+    country = _row_of(rows, "country")
+
+    assert country[DATASET.index("type")] == "ref"
+    assert country[DATASET.index("ref")] == "Country"
+    assert not any("object" in cell or "update(" in cell for row in rows for cell in row)
+
+
+def test_implied_adds_the_downgrade_as_a_comment_row(spinta):
+    doc = spinta.copy(_missing_ref_csv(), "csv")
+    rows = _csv_rows(spinta.copy(doc, "csv", implied=True))
+    country = _row_of(rows, "country")
+    comment = next(row for row in rows if row[DATASET.index("type")] == "comment")
+
+    assert country[DATASET.index("type")] == "ref"
+    assert country[DATASET.index("ref")] == "Country"
+    assert comment[DATASET.index("prepare")] == 'update(type:"ref", ref:"example/Country")'
+
+
+def test_check_still_reports_the_missing_reference_of_the_input(spinta):
+    doc = spinta.copy(_missing_ref_csv(), "csv")
+
+    assert [e["code"] for e in spinta.check(doc, code="UnresolvedReference")] == ["UnresolvedReference"]
+
+
 # A prefix with a name is copied to a `simple` document, then its name is made blank, as a document can hold it.
 PREFIX_TABLE = striptable("""
     d | r | b | m | property                     | type    | ref | uri
@@ -424,7 +472,9 @@ def test_prefix_without_a_name_is_reported_and_the_table_is_still_written(spinta
     data = spinta.copy(doc, "csv", on_error=lambda error, raised: seen.append((error["code"], raised)))
     assert seen == [("TabularManifestError", False)]
     rows = _csv_rows(data)
-    assert not any("prefix" in row for row in rows)
+    # The document has the prefix element as it was given, with no name. A table writes the given rows (3.1), so
+    # the row is written as it is. The row that the reader cannot read is reported above.
+    assert any("prefix" in row for row in rows)
     assert any("Country" in row for row in rows)
 
 
@@ -529,16 +579,17 @@ def test_without_implied_a_table_has_the_given_values_only(spinta):
     assert (city["title"], city["access"]) == ("", "")
 
 
-def test_implied_table_has_the_values_of_the_same_call(spinta):
-    # The same call matches the base, so its City row has the inherited values. The stored document, copied with
-    # `implied`, gives the same values for the model.
+def test_implied_table_has_the_implied_values_of_the_stored_document(spinta):
+    # `implied` takes no `base` (3.1), so the values come from the stored document: the values its `implied` has,
+    # as they were derived with the base. The table has them in the City row.
     base = spinta.copy(IMPLIED_IS_TABLE.encode("utf-8"), "ascii")
     own = spinta.copy(IMPLIED_OWN_TABLE.encode("utf-8"), "ascii")
-    same = _city_row(spinta.copy(own, "csv", base=[base]))
+    stored = spinta.copy(own, base=[base])
+    implied = stored["model"][_CITY]["implied"]
 
-    from_stored = _city_row(spinta.copy(spinta.copy(own, base=[base]), "csv", implied=True))
+    from_stored = _city_row(spinta.copy(stored, "csv", implied=True))
 
-    assert (from_stored["title"], from_stored["access"]) == (same["title"], same["access"])
+    assert (from_stored["title"], from_stored["access"]) == (implied["title"], implied["access"])
 
 
 def test_a_given_value_is_not_replaced_by_implied(spinta):

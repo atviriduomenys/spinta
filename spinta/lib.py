@@ -14,6 +14,7 @@ raises `ValueError`, and an option not implemented yet raises
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
@@ -23,6 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import IO, Any, Literal, get_args
 
+from spinta import commands
 from spinta.core.config import Path as ConfigPath
 from spinta.core.config import RawConfig
 from spinta.core.enums import Access
@@ -35,10 +37,11 @@ from spinta.manifests.simple.check import LoadedDocument, _with_errors, check_do
 from spinta.manifests.simple.errors import element_in_context, index_of_line, manifest_error, read_error
 from spinta.manifests.simple.from_tabular import tabular_to_simple
 from spinta.manifests.simple.helpers import check_format
-from spinta.manifests.simple.implied import with_implied_cells
+from spinta.manifests.simple.implied import node_access, with_implied_cells
 from spinta.manifests.simple.include import include_documents
 from spinta.manifests.simple.merge import merge_documents
 from spinta.manifests.simple.schema import validate_document
+from spinta.manifests.simple.table import table_rows
 from spinta.manifests.simple.types import (
     ELEMENT_TYPES,
     FORMAT_VERSION,
@@ -55,7 +58,10 @@ from spinta.manifests.tabular.helpers import (
     _read_ascii_tabular_manifest,
     _read_tabular_manifest_rows,
     _read_xlsx_manifest,
+    added_prefix_rows,
     datasets_to_tabular,
+    downgrade_rows,
+    inherited_uris,
     normalizes_columns,
     render_tabular_manifest_rows,
     write_xlsx,
@@ -217,16 +223,17 @@ class Spinta:
         `access`, `uri`, `eli`, `title`, `description`) is inherited from its
         nearest base that sets it, see `spinta.manifests.inherit`. Datasets and
         resources are not inherited. A `simple` result keeps
-        `given` and fills in `implied`; a table, RDF or Mermaid result writes the
-        inherited values as if they were given, except the `uri` of a model in a table,
-        which is written only with `implied`.
+        `given` and fills in `implied`; an RDF or Mermaid result writes the
+        inherited values as if they were given. A table (`csv`, `xlsx`, `ascii`) has the rows of the input, with
+        the `given` cells only, so an inherited value or a downgrade (3.4) is not in it.
 
         `implied` (a table result only: `csv`, `xlsx`, `ascii`) writes the `implied` value of a `title`,
         `description`, `eli`, `status`, `visibility` or `access` cell that has no given value. A given value is
         kept. For a model, it also writes the uri that the model inherits from its base, when it has no given
         `uri`; the URI that `implied` derives is not written. The base must be in the copy: a document written
-        with `base` does not keep the uri of its base. A table without `implied` has the given values only, so
-        it reads back as given.
+        with `base` does not keep the uri of its base. A `type` or `ref` that was downgraded (3.4) keeps its given
+        cell, and the downgrade is written as an `update(...)` comment row after the element. A table without
+        `implied` has the given values only, so it reads back as given.
         It is refused with `base`: the `implied` of a document is the one it was written with.
 
         Errors do not raise. Each error of the run is passed to `on_error(error,
@@ -348,7 +355,11 @@ class Spinta:
             if stop is not None and format != "simple":
                 return _report(_CopyRun(None, [(_as_error(stop), True)], stop), on_error)
             docs = [doc for doc, _ in reads]
-            if options["implied"]:
+            if options["implied"] and len(docs) > 1:
+                # Several inputs are one manifest: their `implied` is derived for the merged set, as `copy` to
+                # `simple` derives it (3.1). A `base` of one input is then seen by the others.
+                docs = [self._simple_run(self._combined(docs, ()), None).output]
+            elif options["implied"]:
                 # A raw input has no `implied` stored with it. It gets the one that `copy` to `simple` gives it (4.6),
                 # so `--implied` gives the same table from the input and from its `simple` document.
                 docs = [
@@ -378,7 +389,12 @@ class Spinta:
         doc = self._combined(docs, include)
         if fmt == "simple":
             return self._simple_run(doc, stop, bases)
-        return self._render(doc, fmt, bases, **{name: options[name] for name in _RENDER_OPTIONS})
+        # The `implied` a document has is the one it was written with, unless this run merges documents or has
+        # default bases that it did not have (see `_given_table`).
+        keep_implied = len(docs) == 1 and bases is None
+        return self._render(
+            doc, fmt, bases, keep_implied=keep_implied, **{name: options[name] for name in _RENDER_OPTIONS}
+        )
 
     def _combined(self, docs: list[SimpleManifest], include: Sequence[SimpleManifest]) -> SimpleManifest:
         """The documents as one (3.1), with the elements of `include` that they need (3.2).
@@ -469,14 +485,13 @@ class Spinta:
         rename_duplicates: bool,
         implied: bool = False,
         model: str | None = None,
+        keep_implied: bool = False,
     ) -> _CopyRun:
         """Render `doc` from its nodes, with the writers that `spinta copy` uses (D14).
 
         The document is loaded as `check` loads it, with downgraded references
         (3.4). Names are not checked when they are renamed, as the CLI does.
         """
-        if implied:
-            doc = with_implied_cells(doc)
         loaded = load_document(
             self._rc,
             doc,
@@ -500,9 +515,15 @@ class Spinta:
 
         acc = get_enum_by_name(Access, access)
         if fmt in ("csv", "xlsx", "ascii"):
-            rows = list(
-                datasets_to_tabular(context, manifest, external=source, access=acc, order_by=order_by, implied=implied)
-            )
+            if format_names or rename_duplicates:
+                # The renames are made on the nodes, so the rows are the nodes' (3.1).
+                rows = list(
+                    datasets_to_tabular(
+                        context, manifest, external=source, access=acc, order_by=order_by, implied=implied
+                    )
+                )
+            else:
+                rows = _given_table(doc, loaded, acc, source, order_by, implied, keep_implied)
             if fmt == "ascii":
                 cols = normalizes_columns(list(columns)) if columns else None
                 output: Any = render_tabular_manifest_rows(rows, cols)
@@ -792,6 +813,58 @@ def _load_stop(loaded: LoadedDocument) -> Exception | None:
     if loaded.collector.raised:
         return loaded.collector.raised[0]
     return None
+
+
+def _given_table(
+    doc: SimpleManifest,
+    loaded: LoadedDocument,
+    access: Access,
+    source: bool,
+    order_by: str | None,
+    implied: bool,
+    keep_implied: bool,
+) -> list[dict]:
+    """The rows of a table, from the `given` cells of `doc` (3.1, 4.8).
+
+    The document is prepared as `copy` to `simple` prepares it: its default bases are added. Its `implied` is the
+    one it was written with when `keep_implied` is set (one document, no default base in this run). Otherwise the
+    `implied` is derived for this run, as `copy` to `simple` derives it. An element with no `implied` gets the one
+    this run derives. With `implied`, the empty cells take their `implied` values, and the uris that the models and
+    properties inherit, and the downgrade comments of this run are written too (3.4). Without it, a table has the
+    given values only.
+    """
+    prepared = with_default_base_elements(copy.deepcopy(doc), loaded.context, loaded.manifest)
+    derived = with_implied(copy.deepcopy(prepared), loaded)
+    for type_, elements in prepared.items():
+        if type_ == SPINTA_KEY:
+            continue
+        for path, element in elements.items():
+            if not keep_implied or element.get("implied") is None:
+                element["implied"] = derived[type_][path]["implied"]
+    # The models whose default base this run matched (3.1): their base is written as a row.
+    matched = [
+        ("model", model.name)
+        for model in commands.get_models(loaded.context, loaded.manifest).values()
+        if model.base is not None and getattr(model.base, "default", False)
+    ]
+    after = None
+    if implied:
+        uris = inherited_uris(loaded.context, loaded.manifest)
+        prepared = with_implied_cells(prepared, uris)
+        present = {(type_, path) for type_, elements in prepared.items() if type_ != SPINTA_KEY for path in elements}
+        after = {
+            **added_prefix_rows(loaded.context, loaded.manifest, present),
+            **downgrade_rows(loaded.context, loaded.manifest),
+        }
+    return table_rows(
+        prepared,
+        access=access,
+        source=source,
+        order_by=order_by,
+        matched_models=matched,
+        after=after,
+        effective=node_access(loaded.context, loaded.manifest),
+    )
 
 
 def _csv_bytes(rows: list) -> bytes:

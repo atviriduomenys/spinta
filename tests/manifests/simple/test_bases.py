@@ -113,7 +113,9 @@ def test_base_manifest_is_not_written(spinta, locn):
     # The `uri` of the base is inherited, but a table has it only with `implied`, so the model has no uri here.
     [country] = [row for row in rows if row["model"] == "Country"]
     assert country["uri"] == ""
-    assert any(row["type"] == "prefix" and row["ref"] == "locn" for row in rows)
+    # The prefix of the base is not written: no given cell of the table uses it (3.1). The base manifest is not
+    # in the copy, so its prefix is not in the document.
+    assert not any(row["type"] == "prefix" and row["ref"] == "locn" for row in rows)
 
 
 def test_every_base_is_searched_for_a_match(spinta, locn):

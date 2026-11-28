@@ -1967,18 +1967,40 @@ def test_copy_inherits_the_values_of_the_base_to_csv(context: Context, rc, cli, 
     spinta = Spinta._from_context(context)
     expected = spinta.copy([spinta.copy(str(dsa)), spinta.copy(str(base))], "csv")
     assert (tmp_path / "out.csv").read_bytes() == expected
-    dataset = None
-    rows = []
-    for row in csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text(encoding="utf-8"))):
-        dataset = row["dataset"] or dataset
-        rows.append((dataset, row))
-    addr = [row for name, row in rows if name == "datasets/gov/rc/ar/uapi/addr"]
-    assert {row["ref"]: row["uri"] for row in addr if row["type"] == "prefix"}["locn"] == "http://www.w3.org/ns/locn#"
-    [country] = [row for row in addr if row["model"] == "Country"]
-    # The title is inherited and written. The uri is written only with `--implied`.
-    assert (country["uri"], country["title"]) == ("", "Country")
-    [identifier] = [row for row in addr if row["property"] == "id"]
+    # Without `--implied` a table has the given values only, so the inherited title and uri are not written (3.1).
+    [country] = _addr_rows(tmp_path / "out.csv", "Country")
+    assert (country["uri"], country["title"]) == ("", "")
+    [identifier] = _addr_rows(tmp_path / "out.csv", "id")
+    assert (identifier["uri"], identifier["title"]) == ("", "")
+
+    result = cli.invoke(
+        rc,
+        ["copy", str(dsa), str(base), "--implied", "-o", tmp_path / "implied.csv"],
+        fail=False,
+    )
+
+    assert result.exit_code == 0
+    assert (tmp_path / "implied.csv").read_bytes() == spinta.copy(
+        [spinta.copy(str(dsa)), spinta.copy(str(base))], "csv", implied=True
+    )
+    rows = _addr_rows(tmp_path / "implied.csv")
+    assert {row["ref"]: row["uri"] for row in rows if row["type"] == "prefix"}["locn"] == "http://www.w3.org/ns/locn#"
+    [country] = _addr_rows(tmp_path / "implied.csv", "Country")
+    assert (country["uri"], country["title"]) == ("locn:Country", "Country")
+    [identifier] = _addr_rows(tmp_path / "implied.csv", "id")
     assert (identifier["uri"], identifier["title"]) == ("dct:identifier", "Identifier")
+
+
+def _addr_rows(path, model_or_property: str | None = None) -> list[dict]:
+    """The rows of the `datasets/gov/rc/ar/uapi/addr` dataset of a CSV, with `model` or `property` equal to a name."""
+    rows, dataset = [], None
+    for row in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8"))):
+        dataset = row["dataset"] or dataset
+        if dataset == "datasets/gov/rc/ar/uapi/addr":
+            rows.append(row)
+    if model_or_property is None:
+        return rows
+    return [row for row in rows if row["model"] == model_or_property or row["property"] == model_or_property]
 
 
 def test_copy_inherits_the_values_of_the_base_to_simple_json(context: Context, rc, cli, tmp_path):

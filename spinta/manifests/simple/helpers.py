@@ -236,13 +236,28 @@ def read_simple_rows(doc: SimpleManifest, dsa_columns=None) -> Iterator[tuple[st
     The document is validated first (4.9), so a malformed document raises
     `SimpleManifestError` before anything is read.
     """
+    for _key, line, cells in simple_rows(doc, dsa_columns):
+        yield line, cells
+
+
+def simple_rows(
+    doc: SimpleManifest,
+    dsa_columns=None,
+    order: list[Key] | None = None,
+) -> Iterator[tuple[Key | None, str, list[str]]]:
+    """Yield `(key, line, cells)` rows of a `simple` document, as `read_simple_rows` does (4.8).
+
+    `key` is the `(type, path)` of the element of the row, or `None` for the header and for the `/` rows that
+    close a scope. `order` is the order of the elements, `row_order(doc)` when it is `None` (see the table writer,
+    which sorts them). An element with no `index` has `line` `""`.
+    """
     validate_document(doc, dsa_columns)
     columns = document_columns(doc)
     elements = {(type_, path): elem for type_ in ELEMENT_TYPES for path, elem in doc.get(type_, {}).items()}
 
     # (index, type, owner path, enum name, (path, element)), in row order.
     rows: list[tuple[int | None, str, str | None, str, tuple[str, dict]]] = []
-    for type_, path in row_order(doc):
+    for type_, path in row_order(doc) if order is None else order:
         elem = elements[(type_, path)]
         owner = _parent_path(elem)
         enum = _enum_name(path, owner, elem["given"]) if type_ == "enum" else ""
@@ -250,7 +265,7 @@ def read_simple_rows(doc: SimpleManifest, dsa_columns=None) -> Iterator[tuple[st
 
     starts = _group_starts([(i, t, o, e, None) for i, (_, t, o, e, _) in enumerate(rows)])
 
-    yield "1", columns
+    yield None, "1", columns
     last = 1  # the label of the last row written: the header
     open_dataset = None  # the dataset the reader has open (4.8 step 4)
     open_resource = None  # the resource the reader has open: a model inherits it (4.3, 4.8 step 4)
@@ -271,7 +286,7 @@ def read_simple_rows(doc: SimpleManifest, dsa_columns=None) -> Iterator[tuple[st
         elif open_dataset is not None and "dataset" in columns and _needs_closer(type_, elem, cells):
             # Scope closer (4.3, 4.8 step 4): the reader would attach this element
             # to the open dataset, unless a `/` row closes it first.
-            yield f"{last + 1}/", ["/" if column == "dataset" else "" for column in columns]
+            yield None, f"{last + 1}/", ["/" if column == "dataset" else "" for column in columns]
             open_dataset = None
             open_base = None
         if type_ == "dataset":
@@ -283,19 +298,20 @@ def read_simple_rows(doc: SimpleManifest, dsa_columns=None) -> Iterator[tuple[st
             open_resource = path
         if type_ == "model" and open_resource is not None and elem.get("resource") != open_resource:
             # A `/` in `resource` closes the open resource and its base, so this model is not read into them.
-            yield f"{last + 1}/", ["/" if column == "resource" else "" for column in columns]
+            yield None, f"{last + 1}/", ["/" if column == "resource" else "" for column in columns]
             open_resource = None
             open_base = None
         if type_ == "model" and open_base is not None and elem.get("base") != open_base:
             # A `/` in `base` closes the open base, so this model is not read into it.
-            yield f"{last + 1}/", ["/" if column == "base" else "" for column in columns]
+            yield None, f"{last + 1}/", ["/" if column == "base" else "" for column in columns]
             open_base = None
 
+        key = (type_, path)
         if index is None:
-            yield "", [cells.get(column, "") for column in columns]
+            yield key, "", [cells.get(column, "") for column in columns]
         else:
             last = index + 1
-            yield str(last), [cells.get(column, "") for column in columns]
+            yield key, str(last), [cells.get(column, "") for column in columns]
         if type_ == "base":
             open_base = path
 
