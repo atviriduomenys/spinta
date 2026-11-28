@@ -416,3 +416,61 @@ def test_check_collects_read_errors_with_link_and_check_errors(spinta):
 
 def test_check_does_not_raise_for_the_content_of_the_document(spinta):
     assert spinta.check(_doc(spinta, EXAMPLE))
+
+
+def test_unlinked_ref_with_denormalized_property_does_not_stop_check(spinta):
+    # `Country` is not in the document, so the strict link of `country` fails and the reference stays unlinked.
+    # Its denormalized property is checked too, which used to crash on the refprop names read from the manifest.
+    text = (
+        "dataset,resource,base,model,property,type,ref,source,prepare,level,access\n"
+        "datasets/gov/ar,,,,,,,,,,\n"
+        ",,,Person,,,kodas,/person_source,,,open\n"
+        ",,,,kodas,integer,,kodas_src,,,open\n"
+        ",,,,country,ref,/datasets/gov/ar/Country[code],country_src,,2,open\n"
+        ",,,,country.code,string,,country_code,,,open\n"
+    )
+    doc = spinta.copy(text.encode("utf-8"), "csv")
+
+    errors = spinta.check(doc)
+
+    assert [e["code"] for e in errors] == ["UnresolvedReference"]
+    assert errors[0]["context"]["property"] == "country"
+    assert [e["code"] for e in spinta.check(doc, strict_references=False)] == ["UnresolvedReference"]
+
+
+def test_ref_with_unknown_refprop_does_not_stop_copy_or_check(spinta):
+    # `Country` is in the document, but `nope` is not one of its properties. The link stops after the model is set,
+    # so the refprops stay names, and the implied keys of the reference must not read them as properties.
+    text = (
+        "dataset,resource,base,model,property,type,ref,access\n"
+        "datasets/gov/ar,,,,,,,\n"
+        ",,,Country,,,code,open\n"
+        ",,,,code,string,,open\n"
+        ",,,City,,,id,open\n"
+        ",,,,id,integer,,open\n"
+        ",,,,country,ref,Country[nope],open\n"
+        ",,,,country.code,string,,open\n"
+    )
+    doc = spinta.copy(text.encode("utf-8"), "csv")
+
+    checked = spinta._check_document(doc)
+
+    assert [e["code"] for e in spinta.errors(checked)] == ["ModelReferenceKeyNotFound"]
+    assert checked["property"]["datasets/gov/ar/City/country"]["implied"]["ref"] is None
+
+
+def test_inherited_property_of_an_unresolved_base_does_not_stop_check(spinta):
+    # `locn/City` is not in the document, so the base is not linked. Its inherited property is not an error of its own.
+    text = (
+        "dataset,resource,base,model,property,type,ref\n"
+        "datasets/gov/ar,,,,,,\n"
+        ",,/locn/City,,,,id\n"
+        ",,,City,,,id\n"
+        ",,,,id,integer,\n"
+        ",,,,name,,\n"
+    )
+    doc = spinta.copy(text.encode("utf-8"), "csv")
+
+    errors = spinta.check(doc)
+
+    assert [e["code"] for e in errors] == ["UnresolvedReference"]

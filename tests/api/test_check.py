@@ -40,10 +40,14 @@ def test_unknown_field(rc: RawConfig):
     assert resp.json() == {
         "errors": [
             {
+                "type": "system",
                 "code": "TabularManifestError",
+                "template": "manifest.csv:1: Unknown columns: typo.",
+                "context": {},
                 "message": "manifest.csv:1: Unknown columns: typo.",
             },
-        ]
+        ],
+        "status": "error",
     }
 
 
@@ -65,10 +69,14 @@ def test_strip_unknown_field(rc: RawConfig):
     assert resp.json() == {
         "errors": [
             {
+                "type": "system",
                 "code": "TabularManifestError",
+                "template": "manifest.csv:1: Unknown columns: typo.",
+                "context": {},
                 "message": "manifest.csv:1: Unknown columns: typo.",
             },
-        ]
+        ],
+        "status": "error",
     }
 
 

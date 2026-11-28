@@ -27,6 +27,7 @@ from typing import Any
 from lark import LarkError
 
 from spinta import commands, spyna
+from spinta.components import Property
 from spinta.core.enums import Access
 from spinta.manifests.simple.types import MANIFEST_TYPE, SPINTA_KEY, SimpleManifest
 from spinta.manifests.simple.uri import UriContext
@@ -357,6 +358,11 @@ def _known(model: Any) -> bool:
     return model is not None and not isinstance(model, str)
 
 
+def _linked(props: Any) -> bool:
+    """Whether the refprops (or the keys) of a reference are linked, `Property` objects and not their names (3.4)."""
+    return all(isinstance(prop, Property) for prop in props or [])
+
+
 def _references(prop: Any) -> tuple[str | None, list[str] | None]:
     """`ref_model` and `ref` of a property (4.6): the target model, and the referenced property paths.
 
@@ -366,7 +372,7 @@ def _references(prop: Any) -> tuple[str | None, list[str] | None]:
     if isinstance(dtype, Array | ArrayBackRef):
         return None, None
     if isinstance(dtype, Ref):
-        if not _known(dtype.model):
+        if not _known(dtype.model) or not _linked(dtype.refprops):
             return None, None
         return dtype.model.name, [f"{dtype.model.name}/{p.name}" for p in dtype.refprops or []]
     if isinstance(dtype, BackRef):
@@ -382,7 +388,7 @@ def _references(prop: Any) -> tuple[str | None, list[str] | None]:
         return target.model.name, [f"{target.model.name}/{target.name}"]
     if isinstance(dtype, Inherit):
         base = prop.model.base if prop.model is not None else None
-        if base is None:
+        if base is None or not _known(base.parent) or not _linked(base.pk):
             return None, None
         parent = _name(base.parent)
         return parent, [f"{parent}/{p.name}" for p in base.pk or []]

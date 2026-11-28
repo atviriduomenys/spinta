@@ -1,7 +1,7 @@
 import pytest
 
-from spinta.exceptions import PropertyNotFound
-from spinta.manifests.tabular.helpers import _parse_dtype_string, normalizes_columns
+from spinta.exceptions import BaseError, PropertyNotFound, error_response
+from spinta.manifests.tabular.helpers import TabularManifestError, _parse_dtype_string, normalizes_columns
 
 
 def test_normalizes_columns_short_names():
@@ -152,3 +152,17 @@ def test_parse_dtype_string_with_multiple_spaces():
         "unique": False,
         "error": None,
     }
+
+
+def test_tabular_manifest_error_is_a_base_error_with_its_code():
+    # A row error is handled like the other errors of `check`: its code is its class name, and it has a context.
+    error = TabularManifestError("line 3: Row does not continue an element.", line="3", context={"dataset": "x"})
+
+    assert isinstance(error, BaseError)
+    assert error.message == "line 3: Row does not continue an element."
+    assert str(error) == "line 3: Row does not continue an element."
+    assert error.line == "3"
+    response = error_response(error)
+    assert response["code"] == "TabularManifestError"
+    assert response["context"] == {"dataset": "x"}
+    assert response["message"] == "line 3: Row does not continue an element."

@@ -42,6 +42,7 @@ from spinta.exceptions import (
     NoModelDefined,
     PropertyNotFound,
     SourceOrPrepareNotAllowed,
+    UserError,
 )
 from spinta.manifests.components import Manifest
 from spinta.manifests.helpers import load_manifest_nodes
@@ -150,6 +151,9 @@ def _record_error(log: TabularReadLog, line: str, element: Any, e: Exception) ->
 
 def _error_pair(e: Exception) -> tuple[str, str, dict[str, str]]:
     """The code, the message and the context of a read error, as stored on an element (4.10)."""
+    if isinstance(e, TabularManifestError):
+        # Its context names the row's place (for example the dataset), so it is kept.
+        return type(e).__name__, e.message, dict(e.context)
     if isinstance(e, BaseError):
         return type(e).__name__, e.message, {}
     return "TabularManifestError", str(e), getattr(e, "context", {})
@@ -171,11 +175,18 @@ class TabularReadLog:
         self.table = ElementTable()
 
 
-class TabularManifestError(Exception):
+class TabularManifestError(UserError):
     """A manifest row or header cannot be read.
 
+    It is a `BaseError`, so its code is its class name, `TabularManifestError`, and
+    it is reported as a handled error. The message is already rendered, with the
+    location of the row, so `template` is the message too, and `message` returns it
+    as it is.
+
     `line` is the row label as the reader numbers it (the record number for
-    CSV, `{sheet}:{row}` for XLSX), `column` the column name, if known.
+    CSV, `{sheet}:{row}` for XLSX), `column` the column name, if known. `context`
+    is the place the error is about, as `context` of a stored error (3.3), e.g.
+    `{"dataset": "locn"}`.
     """
 
     def __init__(
@@ -186,11 +197,19 @@ class TabularManifestError(Exception):
         column: str | None = None,
         context: dict[str, str] | None = None,
     ):
-        super().__init__(message)
+        super().__init__()
+        self.text = message
+        self.template = message
         self.line = line
         self.column = column
-        # The place the error is about, as `context` of a stored error (3.3), e.g. `{"dataset": "locn"}`.
-        self.context = context or {}
+        self.context = dict(context or {})
+
+    @property
+    def message(self) -> str:
+        return self.text
+
+    def __str__(self) -> str:
+        return self.text
 
 
 def _location(path: str | None, line: str | int) -> str:

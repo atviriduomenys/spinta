@@ -39,6 +39,7 @@ the base is carried by `sh:node` between the shapes, see `_shape`.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +55,7 @@ from spinta.components import Context, Model, Property
 from spinta.core.enums import Access
 from spinta.dimensions.enum.components import EnumItem, EnumValue
 from spinta.dimensions.prefix.components import UriPrefix
+from spinta.exceptions import InvalidIri, InvalidUri, RdfUriPrefixNotConfigured, UndeclaredUriPrefix
 from spinta.manifests.components import Manifest
 from spinta.manifests.rdf.helpers import _concept_source
 from spinta.manifests.rdf.turtle import Section, TurtleDocument, TurtleList
@@ -304,7 +306,7 @@ class _RdfExporter:
             if item.access is not None and item.access < self.access:
                 continue
             if item.uri:
-                iri = self._uri_term(item.uri, enum.name, enum.prefixes)
+                iri = self._uri_term(item.uri, f"enum {enum.name!r}", enum.prefixes)
             else:
                 iri = self._generated(_DEF, enum.dataset, enum.name, _code(code, item))
             # The key of an item is its source, which is the decoded local name of the concept, so the prepared
@@ -370,7 +372,7 @@ class _RdfExporter:
         inverse = raw.startswith("<")
         if inverse:
             raw = raw[1:].strip()
-        term = self._uri_term(raw, prop.name, self._prefixes(_owner(model)))
+        term = self._uri_term(raw, f"property {prop.place!r}", self._prefixes(_owner(model)))
         if term is None:
             term = self._generated(_ID, _dataset_name(model), model.basename, prop.name)
         return term, inverse
@@ -454,7 +456,7 @@ class _RdfExporter:
         """Return IRI of the class of a model, see the module docstring for the rules."""
         owner = self._class_owner(model)
         if owner.uri:
-            return self._uri_term(owner.uri, owner.name, self._prefixes(_owner(owner)))
+            return self._uri_term(owner.uri, f"model {owner.name!r}", self._prefixes(_owner(owner)))
         return self._generated(_ID, _dataset_name(owner), owner.basename)
 
     def _class_owner(self, model: Model) -> Model:
@@ -496,31 +498,26 @@ class _RdfExporter:
         A URI is a full IRI, a prefixed name, like `dct:title`, or a relative path,
         which is relative to `uri_prefix`. A URI that is given but can't be expanded
         is an error, not a generated URI, because a typo in a prefix would silently
-        produce a wrong IRI.
+        produce a wrong IRI. `owner` describes the node that has the URI, for the message.
         """
         if not raw:
             return None
         raw = str(raw).strip()
         if "://" in raw:
-            return URIRef(raw)
+            return _checked_iri(raw, raw, owner)
         prefix, sep, local = raw.partition(":")
         if sep and local and prefix in prefixes:
-            return URIRef(prefixes[prefix] + local)
+            return _checked_iri(prefixes[prefix] + local, raw, owner)
         if not sep:
-            return URIRef(self._base() + raw.lstrip("/"))
+            return _checked_iri(self._base() + raw.lstrip("/"), raw, owner)
         if local:
-            reason = f"prefix {prefix!r} is not declared"
-        else:
-            reason = "expected `prefix:name`, a full IRI or a relative path"
-        raise click.UsageError(f"Invalid URI {raw!r} of {owner!r}: {reason}.")
+            raise UndeclaredUriPrefix(prefix=prefix, value=raw, owner=owner)
+        raise InvalidUri(value=raw, owner=owner)
 
     def _base(self) -> str:
         """Return `uri_prefix` with a trailing slash, all generated and relative URIs start with it."""
         if not self.uri_prefix:
-            raise click.UsageError(
-                "Generated RDF URIs need non-empty `uri_prefix` configuration option, for example "
-                "`-o uri_prefix=https://data.gov.lt/id/` or `SPINTA_URI_PREFIX=https://data.gov.lt/id/`."
-            )
+            raise RdfUriPrefixNotConfigured()
         return self.uri_prefix.rstrip("/") + "/"
 
     def _is_described(self, iri: URIRef) -> bool:
@@ -538,6 +535,21 @@ class _RdfExporter:
         """
         segments = [kind, quote(dataset, safe="/"), *(quote(name, safe="") for name in names)]
         return URIRef(self._base() + "/".join(s for s in segments if s))
+
+
+# Characters that Turtle does not allow in an IRI (`IRIREF`), a space among them.
+_TURTLE_IRI_FORBIDDEN = re.compile(r'[\x00-\x20<>"{}|^`\\]')
+
+
+def _checked_iri(iri: str, value: str, owner: str) -> URIRef:
+    """Return `iri` as a `URIRef`, or raise `InvalidIri` when Turtle can't write it.
+
+    `value` is the URI as the manifest gives it, `owner` names the node that has it. The IRI is checked here,
+    because rdflib fails with a bare `ValueError` when it writes such an IRI.
+    """
+    if _TURTLE_IRI_FORBIDDEN.search(iri):
+        raise InvalidIri(iri=iri, value=value, owner=owner)
+    return URIRef(iri)
 
 
 def _namespaces_with_exported_models(models: list[Model]) -> set[str]:

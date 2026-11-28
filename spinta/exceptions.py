@@ -1306,6 +1306,35 @@ class UndeclaredEliPrefix(BaseError):
     context = {"prefix": None, "value": None, "owner": None}
 
 
+class InvalidUri(BaseError):
+    """A `uri` of an RDF output is not a full IRI, a CURIE (`prefix:name`) or a relative path.
+
+    `owner` names the node that has the `uri`, the same way as for `UndeclaredUriPrefix`.
+    """
+
+    template = "Invalid URI {value!r} of {owner}: expected `prefix:name`, a full IRI or a relative path."
+    context = {"value": None, "owner": None}
+
+
+class InvalidIri(BaseError):
+    """The IRI made from a `uri` of an RDF output has a character that Turtle does not allow in an IRI, for example a space.
+
+    `value` is the `uri` as given, `iri` the IRI made from it, `owner` names the node that has the `uri`.
+    """
+
+    template = "IRI {iri!r} made from URI {value!r} of {owner} has characters that are not allowed in Turtle."
+    context = {"iri": None, "value": None, "owner": None}
+
+
+class RdfUriPrefixNotConfigured(BaseError):
+    """An RDF output generates URIs, but the `uri_prefix` configuration option is empty."""
+
+    template = (
+        "Generated RDF URIs need non-empty `uri_prefix` configuration option, for example "
+        "`-o uri_prefix=https://data.gov.lt/id/` or `SPINTA_URI_PREFIX=https://data.gov.lt/id/`."
+    )
+
+
 class SourceOrPrepareNotAllowed(UserError):
     template = """
         The source {source} was not expected. Delete it from the manifest or update the prepare function to allow it.    
