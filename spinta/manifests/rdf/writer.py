@@ -55,11 +55,12 @@ from spinta.components import Context, Model, Property
 from spinta.core.enums import Access
 from spinta.dimensions.enum.components import EnumItem, EnumValue
 from spinta.dimensions.prefix.components import UriPrefix
-from spinta.exceptions import InvalidIri, InvalidUri, RdfUriPrefixNotConfigured, UndeclaredUriPrefix
+from spinta.exceptions import BaseError, InvalidIri, InvalidUri, RdfUriPrefixNotConfigured, UndeclaredUriPrefix
 from spinta.manifests.components import Manifest
 from spinta.manifests.rdf.helpers import _concept_source
 from spinta.manifests.rdf.turtle import Section, TurtleDocument, TurtleList
 from spinta.types.datatype import Array, ArrayBackRef, BackRef, DataType, Ref
+from spinta.utils.errors import report_handled
 from spinta.utils.schema import NA
 
 if TYPE_CHECKING:
@@ -196,6 +197,8 @@ class _RdfExporter:
         self._manifest_prefixes: dict[str, str] = {}
         self._dataset_prefixes: dict[str, dict[str, str]] = {}
         self._namespace_owner: dict[str, str] = {}
+        # The messages of the errors of URIs that are already reported, see `_report`.
+        self._reported: set[str] = set()
 
     def export(self) -> TurtleDocument:
         models = [m for m in commands.get_models(self.context, self.manifest).values() if self._is_exported(m)]
@@ -305,9 +308,8 @@ class _RdfExporter:
             # Items below the access threshold are not exported, as in the tabular manifest.
             if item.access is not None and item.access < self.access:
                 continue
-            if item.uri:
-                iri = self._uri_term(item.uri, f"enum {enum.name!r}", enum.prefixes)
-            else:
+            iri = self._uri_term(item.uri, f"enum {enum.name!r}", enum.prefixes) if item.uri else None
+            if iri is None:
                 iri = self._generated(_DEF, enum.dataset, enum.name, _code(code, item))
             # The key of an item is its source, which is the decoded local name of the concept, so the prepared
             # value is written only when it differs from it. Source-only items have no notation.
@@ -455,9 +457,10 @@ class _RdfExporter:
     def _class_iri(self, model: Model) -> URIRef:
         """Return IRI of the class of a model, see the module docstring for the rules."""
         owner = self._class_owner(model)
-        if owner.uri:
-            return self._uri_term(owner.uri, f"model {owner.name!r}", self._prefixes(_owner(owner)))
-        return self._generated(_ID, _dataset_name(owner), owner.basename)
+        iri = self._uri_term(owner.uri, f"model {owner.name!r}", self._prefixes(_owner(owner))) if owner.uri else None
+        if iri is None:
+            iri = self._generated(_ID, _dataset_name(owner), owner.basename)
+        return iri
 
     def _class_owner(self, model: Model) -> Model:
         """Return the model that owns the class IRI of a model.
@@ -498,21 +501,40 @@ class _RdfExporter:
         A URI is a full IRI, a prefixed name, like `dct:title`, or a relative path,
         which is relative to `uri_prefix`. A URI that is given but can't be expanded
         is an error, not a generated URI, because a typo in a prefix would silently
-        produce a wrong IRI. `owner` describes the node that has the URI, for the message.
+        produce a wrong IRI. The error is reported, and the URI is then implied as not
+        given, so the caller generates the IRI, as for an empty URI. `owner` describes
+        the node that has the URI, for the message.
         """
         if not raw:
             return None
         raw = str(raw).strip()
         if "://" in raw:
-            return _checked_iri(raw, raw, owner)
+            return self._checked_iri(raw, raw, owner)
         prefix, sep, local = raw.partition(":")
         if sep and local and prefix in prefixes:
-            return _checked_iri(prefixes[prefix] + local, raw, owner)
+            return self._checked_iri(prefixes[prefix] + local, raw, owner)
         if not sep:
-            return _checked_iri(self._base() + raw.lstrip("/"), raw, owner)
+            return self._checked_iri(self._base() + raw.lstrip("/"), raw, owner)
         if local:
-            raise UndeclaredUriPrefix(prefix=prefix, value=raw, owner=owner)
-        raise InvalidUri(value=raw, owner=owner)
+            return self._report(UndeclaredUriPrefix(prefix=prefix, value=raw, owner=owner))
+        return self._report(InvalidUri(value=raw, owner=owner))
+
+    def _checked_iri(self, iri: str, value: str, owner: str) -> URIRef | None:
+        """Return `iri` as a `URIRef`, or report `InvalidIri` and return `None` when Turtle can't write it.
+
+        The IRI is checked here, because rdflib fails with a bare `ValueError` when it writes such an IRI. The input
+        value is wrong, so the writer does not change it.
+        """
+        if _TURTLE_IRI_FORBIDDEN.search(iri):
+            return self._report(InvalidIri(iri=iri, value=value, owner=owner))
+        return URIRef(iri)
+
+    def _report(self, error: BaseError) -> None:
+        """Report an error of a URI, once for each message, and go on without the URI (see `_uri_term`)."""
+        if str(error) not in self._reported:
+            self._reported.add(str(error))
+            report_handled(self.context.get("error_manager"), error)
+        return None
 
     def _base(self) -> str:
         """Return `uri_prefix` with a trailing slash, all generated and relative URIs start with it."""
@@ -539,17 +561,6 @@ class _RdfExporter:
 
 # Characters that Turtle does not allow in an IRI (`IRIREF`), a space among them.
 _TURTLE_IRI_FORBIDDEN = re.compile(r'[\x00-\x20<>"{}|^`\\]')
-
-
-def _checked_iri(iri: str, value: str, owner: str) -> URIRef:
-    """Return `iri` as a `URIRef`, or raise `InvalidIri` when Turtle can't write it.
-
-    `value` is the URI as the manifest gives it, `owner` names the node that has it. The IRI is checked here,
-    because rdflib fails with a bare `ValueError` when it writes such an IRI.
-    """
-    if _TURTLE_IRI_FORBIDDEN.search(iri):
-        raise InvalidIri(iri=iri, value=value, owner=owner)
-    return URIRef(iri)
 
 
 def _namespaces_with_exported_models(models: list[Model]) -> set[str]:

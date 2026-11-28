@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
-    from spinta.types.datatype import DataType
+    from spinta.types.datatype import DataType, Object
 
 ALLOWED_RESERVED_PROPERTY_NAMES = {
     "_id",
@@ -111,8 +111,6 @@ def replace_undeclared_ref_with_object(
     original_model: str,
     refprops: list[str] | None = None,
 ) -> None:
-    from spinta.types.datatype import Object
-
     ref_str = f"{original_model}[{','.join(refprops)}]" if refprops else original_model
 
     model = prop.model
@@ -136,14 +134,30 @@ def replace_undeclared_ref_with_object(
             prop.place,
         )
 
+    downgrade_to_object(context, prop, original_type, ref_str)
+
+
+def implied_object(prop: Property, properties: dict[str, Property] | None = None) -> Object:
+    """Set `prop` to an `object` dtype with `properties`, and return the dtype."""
+    from spinta.types.datatype import Object
+
     new_dtype = Object()
     new_dtype.name = TYPE_OBJECT
     new_dtype.type = TYPE_OBJECT
     new_dtype.type_args = []
     new_dtype.prop = prop
-    new_dtype.properties = {}
+    new_dtype.properties = dict(properties or {})
     prop.dtype = new_dtype
     set_dtype_backend(new_dtype)
+    return new_dtype
+
+
+def downgrade_to_object(context: Context, prop: Property, original_type: str, ref_str: str) -> None:
+    """Make `prop` an `object` (level 2), the given type is kept as an `update(...)` comment (3.4).
+
+    `original_type` and `ref_str` are the type and the reference that were given, for the comment.
+    """
+    implied_object(prop)
 
     load_level(context, prop, Level.structured)
 

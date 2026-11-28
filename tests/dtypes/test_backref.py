@@ -7,7 +7,6 @@ from pytest import FixtureRequest
 from spinta.components import Context
 from spinta.core.config import Path, RawConfig
 from spinta.exceptions import (
-    MultipleBackRefReferencesFound,
     NoReferencesFound,
     OneToManyBackRefNotSupported,
 )
@@ -1091,10 +1090,11 @@ def test_backref_error_multiple_ref(
     rc: RawConfig,
     postgresql: str,
 ):
-    with pytest.raises(MultipleBackRefReferencesFound):
-        bootstrap_manifest(
-            rc,
-            """
+    # Two references of Country point to Language, so the backref can't be chosen. It is reported, and it is implied
+    # to be an object, so the manifest is still bootstrapped (4.5).
+    context = bootstrap_manifest(
+        rc,
+        """
         d | r | b | m | property    | type    | ref      | access | level
         example/dtypes/backref/error/no_ref |         |          |        |
                                     |         |          |        |
@@ -1109,11 +1109,13 @@ def test_backref_error_multiple_ref(
           |   |   |   | language    | ref     | Language | open   |
           |   |   |   | language0   | ref     | Language | open   |
         """,
-            backend=postgresql,
-            tmp_path=tmp_path,
-            manifest_type=manifest_type,
-            full_load=True,
-        )
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        full_load=True,
+    )
+    model = context.get("store").manifest.get_objects()["model"]["example/dtypes/backref/error/no_ref/Language"]
+    assert model.properties["country"].dtype.name == "object"
 
 
 @pytest.mark.manifests("internal_sql", "csv")

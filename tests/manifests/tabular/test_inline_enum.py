@@ -162,7 +162,7 @@ def test_comment_with_unknown_access_is_an_error_of_its_row(spinta):
     rows = CITY + [{"type": "comment", "ref": "property", "access": "spinta:216", "prepare": 'update(property: "a")'}]
     checked = spinta._check_document(_doc(spinta, rows))
 
-    assert _errors(spinta, checked) == [("TabularManifestError", "line 5: Unknown access 'spinta:216'.", 4)]
+    assert _errors(spinta, checked) == [("TabularManifestError", "Unknown access 'spinta:216'.", 4)]
     comment = checked["comment"]["datasets/exp/enum/City/lytis/#1"]
     assert comment["given"]["access"] == "spinta:216"
     assert comment["implied"]["access"] is None
@@ -188,4 +188,12 @@ def test_copy_of_a_file_with_an_unknown_comment_access_does_not_raise(tmp_path: 
 
     doc = Spinta().copy(str(path), None, on_error=None)
 
-    assert doc["comment"]["datasets/exp/enum/City/lytis/#1"]["errors"][0]["code"] == "TabularManifestError"
+    # The comment is still an element, and its access is not used. The error is a problem of its row, so it does not
+    # stop the output, and it is reported with the index of the row.
+    comment = doc["comment"]["datasets/exp/enum/City/lytis/#1"]
+    assert comment["errors"] == []
+    (manifest,) = doc["manifest"].values()
+    assert [(e["code"], e["message"], e["index"]) for e in manifest["errors"]] == [
+        ("TabularManifestError", "Unknown access 'spinta:216'.", 4)
+    ]
+    assert Spinta().copy(str(path), "csv", on_error=None) is not None

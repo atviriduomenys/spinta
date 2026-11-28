@@ -2,11 +2,8 @@ import json
 from pathlib import Path
 from unittest.mock import ANY
 
-import pytest
-
 from spinta.core.config import RawConfig
 from spinta.core.enums import Mode
-from spinta.exceptions import PartialIncorrectProperty
 from spinta.testing.client import create_test_client
 from spinta.testing.data import listdata
 from spinta.testing.manifest import prepare_manifest
@@ -1265,10 +1262,9 @@ def test_json_incorrect_composite_property(rc: RawConfig, tmp_path: Path):
     path = tmp_path / "test.json"
     path.write_text(json.dumps(json_data))
 
-    with pytest.raises(PartialIncorrectProperty):
-        context, manifest = prepare_manifest(
-            rc,
-            f"""
+    context, manifest = prepare_manifest(
+        rc,
+        f"""
         d | r | b | m | property                | type         | ref      | source       | access
         example                                 |              |          |              |
           | data                                | dask/json    |          | {path}       |
@@ -1286,8 +1282,12 @@ def test_json_incorrect_composite_property(rc: RawConfig, tmp_path: Path):
           |   |   |   | vendor.incorrect.code   | string       |          | country_code | open
           |   |   |   | vendor.country.name     | string       |          | country_name | open
         """,
-            mode=Mode.external,
-        )
+        mode=Mode.external,
+    )
+    # `incorrect` is not declared by `Vendor`, so it is implied as an object, and no error is raised (4.1).
+    order = manifest.get_objects()["model"]["example/Order"]
+    assert order.flatprops["vendor.incorrect"].dtype.name == "object"
+    assert order.flatprops["vendor.incorrect.code"].dtype.name == "string"
 
 
 def test_json_composite_ref_level_2_no_id(rc: RawConfig, tmp_path: Path):

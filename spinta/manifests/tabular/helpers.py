@@ -1815,10 +1815,15 @@ class CommentReader(TabularReader):
         )
 
     def _check_access(self, row: ManifestRow) -> None:
-        # The access cell names an Access (4.5). A value that does not is an error of its row (4.10).
+        # The access cell names an Access (4.5). A value that does not is an error of its row (4.10). The comment is
+        # still an element, and its access is not used, so with a log the error is a problem of the row, and the
+        # output goes on. Without a log the row is an error, as it always was.
         value = row[ACCESS]
         if value and find_enum_by_name(Access, value) is None:
-            self.error(f"Unknown access {value!r}.")
+            message = f"Unknown access {value!r}."
+            if self.state.table is None:
+                self.error(message)
+            self.state.table.problem(self.line, message)
 
     def read(self, row: ManifestRow) -> None:
         # Stored in `enter`, when the reader is pushed. By then the rows read
@@ -1940,6 +1945,8 @@ class State:
     prop: PropertyReader = None
 
     rename_duplicates: bool = False
+    # The table of a read with a log. Problems of rows that still make their element are kept there (`CommentReader`).
+    table: ElementTable | None = None
 
     def __init__(self):
         self.stack = []
@@ -2000,6 +2007,7 @@ def _read_tabular_manifest_rows(
     state.rename_duplicates = rename_duplicates
     if log is not None:
         log.table.rename_duplicates = rename_duplicates
+        state.table = log.table
     reader = ManifestReader(state, path, "1", allow_updates=allow_updates)
     reader.read({})
     yield from state.release(reader)

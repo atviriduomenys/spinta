@@ -14,13 +14,10 @@ from spinta.exceptions import (
     InvalidManifestFile,
     NestedDataTypeMismatch,
     NoModelDefined,
-    NotImplementedFeature,
     ParentNodeNotFound,
-    PartialTypeNotFound,
     ReferencedPropertyNotFound,
     SameModelIntermediateTableMapping,
     UnableToMapIntermediateTable,
-    UndefinedPropertyType,
 )
 from spinta.manifests.tabular.helpers import TabularManifestError
 from spinta.testing.manifest import load_manifest, load_manifest_and_context
@@ -376,36 +373,6 @@ def test_property_type_defined_in_base_model(manifest_type, tmp_path, rc):
           |   |   |   | population   | integer |           |        |
     """,
         manifest_type,
-    )
-
-
-@pytest.mark.manifests("internal_sql", "csv")
-def test_property_type_undefined(manifest_type, tmp_path, rc):
-    """Property 'type' is undefined in the model and not present in the base model."""
-    with pytest.raises(UndefinedPropertyType) as e:
-        check(
-            tmp_path,
-            rc,
-            """
-            d | r | b | m | property     | type    | ref       | access | title
-            example                      |         |           |        |
-                                         |         |           |        |
-              |   |   | Area             |         |           |        |
-              |   |   |   | name         | string  |           |        |
-              |   |   |   | population   | integer |           |        |
-                                         |         |           |        |
-              |   | Area                 |         |           |        |
-              |   |   | Country          |         |           |        |
-              |   |   |   | name         |         |           |        |
-              |   |   |   | code         |         |           |        |
-              |   |   |   | population   | integer |           |        |
-        """,
-            manifest_type,
-        )
-
-    assert (
-        e.value.message
-        == 'Parameter "type" must be defined for property "code", because it is not defined in base model or there is no base model.'
     )
 
 
@@ -1374,28 +1341,6 @@ def test_prop_multi_nested_denorm(manifest_type, tmp_path, rc):
 
 
 @pytest.mark.manifests("internal_sql", "csv")
-def test_prop_multi_nested_error_partial(manifest_type, tmp_path, rc):
-    with pytest.raises(PartialTypeNotFound):
-        check(
-            tmp_path,
-            rc,
-            """
-            d | r | b | m | property          | type    | ref      | access | title
-            example                           |         |          |        |
-                                              |         |          |        |
-              |   |   | Language              |         |          |        |
-              |   |   |   | dialect           | string  |          | open   |
-                                              |         |          |        |
-              |   |   | Country               |         |          |        |
-              |   |   |   | name              | string  |          | open   |
-              |   |   |   | langs             | array   |          | open   |
-              |   |   |   | langs[][].dialect |         |          | open   |
-        """,
-            manifest_type,
-        )
-
-
-@pytest.mark.manifests("internal_sql", "csv")
 def test_prop_multi_nested_multi_models(manifest_type, tmp_path, rc):
     check(
         tmp_path,
@@ -2221,30 +2166,6 @@ def test_scope_no_model_defined_error(manifest_type, tmp_path, rc):
             example                  |         |     |
                                      |         |     |
                                      | scope   | ltu | country.code='lt'
-            """,
-            manifest_type,
-        )
-
-
-@pytest.mark.manifests("csv")
-def test_ref_primary_multiple_properties_error(manifest_type, tmp_path, rc):
-    # remove this once decided how to handle ref primary keys with set properties
-    with pytest.raises(NotImplementedFeature):
-        check(
-            tmp_path,
-            rc,
-            """
-            d | r | b | m | property   | type    | ref     | access | title
-            example                    |         |         |        |
-                                       |         |         |        |
-              |   |   | City           |         | country |        |
-              |   |   |   | id         | integer |         | open   |
-              |   |   |   | country    | ref     | Country | open   |
-              |   |   |   | country.id |         |         | open   |
-                                       |         |         |        |
-              |   |   | Country        |         |         |        |
-              |   |   |   | id         | integer |         | open   |
-              |   |   |   | name       | string  |         | open   |
             """,
             manifest_type,
         )

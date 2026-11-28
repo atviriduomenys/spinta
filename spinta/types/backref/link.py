@@ -8,7 +8,8 @@ from spinta.exceptions import (
 from spinta.manifests.tabular.constants import DataTypeEnum
 from spinta.types.backref import TYPE_BACKREF
 from spinta.types.datatype import Array, BackRef, DataType, Denorm, Object, Ref
-from spinta.types.helpers import replace_undeclared_ref_with_object, set_dtype_backend
+from spinta.types.helpers import downgrade_to_object, replace_undeclared_ref_with_object, set_dtype_backend
+from spinta.utils.errors import report_handled
 
 
 @commands.find_backref_ref.register(Model, str, object)
@@ -62,7 +63,11 @@ def find_backref_ref(dtype: Denorm, backref_model: str, given_ref: object):
         yield from result
 
 
-def _link_backref(context: Context, dtype: BackRef):
+def _link_backref(context: Context, dtype: BackRef) -> bool:
+    """Link the target and the refprop of a backref.
+
+    Returns `False` when the backref was downgraded to object, so it must not be linked any further.
+    """
     set_dtype_backend(dtype)
     backref_model = dtype.prop.model.name if isinstance(dtype.prop.model, Model) else dtype.prop.model
     backref_target_model = dtype.model.name if isinstance(dtype.model, Model) else dtype.model
@@ -73,7 +78,7 @@ def _link_backref(context: Context, dtype: BackRef):
         if not commands.has_model(context, dtype.prop.model.manifest, backref_target_model):
             replace_undeclared_ref_with_object(context, dtype.prop, TYPE_BACKREF, backref_target_model)
             dtype.refprop = None
-            return
+            return True
         dtype.model = commands.get_model(context, dtype.prop.model.manifest, backref_target_model)
     given_refprop = dtype.refprop
     if dtype.refprop:
@@ -93,12 +98,18 @@ def _link_backref(context: Context, dtype: BackRef):
                     dtype.refprop = prop
                     count += 1
             else:
-                raise MultipleBackRefReferencesFound(dtype, model=dtype.model.name)
+                # The backref can't be chosen. The error is reported, and the property is implied to be an object.
+                error = MultipleBackRefReferencesFound(dtype, model=dtype.model.name)
+                report_handled(context.get("error_manager"), error)
+                downgrade_to_object(context, dtype.prop, TYPE_BACKREF, dtype.model.name)
+                return False
+    return True
 
 
 @commands.link.register(Context, BackRef)
 def link(context: Context, dtype: BackRef) -> None:
-    _link_backref(context, dtype)
+    if not _link_backref(context, dtype):
+        return
 
     if dtype.properties:
         for inner_prop in dtype.properties.values():

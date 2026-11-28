@@ -50,6 +50,7 @@ from spinta.ufuncs.loadbuilder.components import LoadBuilder
 from spinta.ufuncs.loadbuilder.helpers import get_allowed_page_property_types, page_contains_unsupported_keys
 from spinta.units.helpers import is_unit
 from spinta.utils.enums import get_enum_by_value
+from spinta.utils.errors import report_handled
 from spinta.utils.nestedstruct import flat_dicts_to_nested
 from spinta.utils.schema import NA
 
@@ -656,10 +657,18 @@ def check(context: Context, model: Model):
     if model.external and not model.external.unknown_primary_key:
         for pkey in model.external.pkeys:
             if isinstance(pkey.dtype, Ref) and pkey.dtype.properties:
-                raise NotImplementedFeature(
-                    pkey.dtype,
-                    feature="Ability to use `ref` type (which contains other set properties) as model's primary key",
+                # Not implemented, so the error is reported and the model is implied to have no primary key.
+                report_handled(
+                    manager,
+                    NotImplementedFeature(
+                        pkey.dtype,
+                        feature=(
+                            "Ability to use `ref` type (which contains other set properties) as model's primary key"
+                        ),
+                    ),
                 )
+                model.external.unknown_primary_key = True
+                break
 
 
 @check.register(Context, Model, Backend)

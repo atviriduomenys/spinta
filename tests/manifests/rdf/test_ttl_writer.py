@@ -8,7 +8,7 @@ from rdflib.collection import Collection
 from rdflib.compare import isomorphic
 from rdflib.namespace import DCTERMS, OWL, RDF, RDFS, SH, SKOS, XSD
 
-from spinta.exceptions import InvalidIri, InvalidUri, RdfUriPrefixNotConfigured, UndeclaredUriPrefix
+from spinta.exceptions import RdfUriPrefixNotConfigured
 from spinta.manifests.rdf.writer import _code
 from spinta.testing.cli import SpintaCliRunner
 
@@ -555,19 +555,38 @@ def _copy_error(rc, cli: SpintaCliRunner, tmp_path: pathlib.Path, rows, uri_pref
     return result.exception
 
 
-def test_copy_to_ttl_undeclared_prefix_is_an_error(rc, cli: SpintaCliRunner, tmp_path):
+def _copy_reporting(
+    rc, cli: SpintaCliRunner, tmp_path: pathlib.Path, rows, uri_prefix: str = PREFIX
+) -> tuple[str, pathlib.Path]:
+    """Copy the rows to `result.ttl`. The copy goes on past the errors of the URIs, so the file is written.
+
+    Returns the output of the command, where the errors are reported, and the path of the written file.
+    """
+    _write_manifest(tmp_path / "manifest.csv", rows)
+    result = cli.invoke(
+        rc.fork({"uri_prefix": uri_prefix}),
+        ["copy", "--access", "open", "-o", tmp_path / "result.ttl", tmp_path / "manifest.csv"],
+        fail=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "result.ttl").exists()
+    return result.output, tmp_path / "result.ttl"
+
+
+def test_copy_to_ttl_undeclared_prefix_is_reported_and_the_output_goes_on(rc, cli: SpintaCliRunner, tmp_path):
     rows = [
         {"dataset": DATASET},
         {"model": "Catalog", "uri": "dcat:Catalog", "access": "open"},
     ]
 
-    error = _copy_error(rc, cli, tmp_path, rows)
+    output, path = _copy_reporting(rc, cli, tmp_path, rows)
 
-    assert isinstance(error, UndeclaredUriPrefix)
-    assert error.context == {"prefix": "dcat", "value": "dcat:Catalog", "owner": "model 'datasets/gov/example/Catalog'"}
+    assert "Prefix 'dcat' of model 'datasets/gov/example/Catalog' uri 'dcat:Catalog' is not declared" in output
+    # The URI is implied as not given, so the class has its generated IRI.
+    assert (_uri(f"id/{DATASET}/Catalog"), None, None) in _graph(path)
 
 
-def test_copy_to_ttl_uri_without_local_name_is_an_error(rc, cli: SpintaCliRunner, tmp_path):
+def test_copy_to_ttl_uri_without_local_name_is_reported_and_the_output_goes_on(rc, cli: SpintaCliRunner, tmp_path):
     rows = [
         {"dataset": DATASET},
         {"type": "prefix", "ref": "dct", "uri": "http://purl.org/dc/terms/"},
@@ -575,13 +594,10 @@ def test_copy_to_ttl_uri_without_local_name_is_an_error(rc, cli: SpintaCliRunner
         {"property": "code", "type": "string", "access": "open", "uri": "dct:"},
     ]
 
-    error = _copy_error(rc, cli, tmp_path, rows)
+    output, path = _copy_reporting(rc, cli, tmp_path, rows)
 
-    assert isinstance(error, InvalidUri)
-    assert error.context == {"value": "dct:", "owner": "property 'code'"}
-    assert error.message == (
-        "Invalid URI 'dct:' of property 'code': expected `prefix:name`, a full IRI or a relative path."
-    )
+    assert "Invalid URI 'dct:' of property 'code': expected `prefix:name`, a full IRI or a relative path." in output
+    assert (None, SH.path, _uri(f"id/{DATASET}/Country/code")) in _graph(path)
 
 
 def test_copy_to_ttl_generated_uri_without_uri_prefix_is_an_error(rc, cli: SpintaCliRunner, tmp_path):
@@ -595,7 +611,7 @@ def test_copy_to_ttl_generated_uri_without_uri_prefix_is_an_error(rc, cli: Spint
     assert isinstance(error, RdfUriPrefixNotConfigured)
 
 
-def test_copy_to_ttl_uri_with_space_is_an_error(rc, cli: SpintaCliRunner, tmp_path):
+def test_copy_to_ttl_uri_with_space_is_reported_and_the_output_goes_on(rc, cli: SpintaCliRunner, tmp_path):
     # `dct: identifier` is a CURIE with a space in its local name, Turtle does not allow it in an IRI.
     rows = [
         {"dataset": DATASET},
@@ -604,14 +620,10 @@ def test_copy_to_ttl_uri_with_space_is_an_error(rc, cli: SpintaCliRunner, tmp_pa
         {"property": "code", "type": "string", "access": "open", "uri": "dct: identifier"},
     ]
 
-    error = _copy_error(rc, cli, tmp_path, rows)
+    output, path = _copy_reporting(rc, cli, tmp_path, rows)
 
-    assert isinstance(error, InvalidIri)
-    assert error.context == {
-        "iri": "http://purl.org/dc/terms/ identifier",
-        "value": "dct: identifier",
-        "owner": "property 'code'",
-    }
+    assert "IRI 'http://purl.org/dc/terms/ identifier' made from URI 'dct: identifier' of property 'code'" in output
+    assert "http://purl.org/dc/terms/ identifier" not in path.read_text(encoding="utf-8")
 
 
 def test_copy_to_ttl_expands_uris_with_their_own_dataset_prefixes(rc, cli: SpintaCliRunner, tmp_path):
