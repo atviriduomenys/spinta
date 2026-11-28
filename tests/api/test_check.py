@@ -41,7 +41,7 @@ def test_unknown_field(rc: RawConfig):
         "errors": [
             {
                 "type": "system",
-                "code": "TabularManifestError",
+                "code": "UnknownColumnError",
                 "template": "manifest.csv:1: Unknown columns: typo.",
                 "context": {},
                 "message": "manifest.csv:1: Unknown columns: typo.",
@@ -70,7 +70,7 @@ def test_strip_unknown_field(rc: RawConfig):
         "errors": [
             {
                 "type": "system",
-                "code": "TabularManifestError",
+                "code": "UnknownColumnError",
                 "template": "manifest.csv:1: Unknown columns: typo.",
                 "context": {},
                 "message": "manifest.csv:1: Unknown columns: typo.",

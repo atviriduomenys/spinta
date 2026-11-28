@@ -124,7 +124,7 @@ def test_element_error_is_stored_on_its_element():
 def test_wrong_cell_count_is_a_document_error_and_keeps_the_other_rows():
     doc = _csv_doc(CSV.replace(",,,,age,integer,,", ",,,,age,integer"))
     errors = _manifest(doc)["errors"]
-    assert [e["code"] for e in errors] == ["TabularManifestError"]
+    assert [e["code"] for e in errors] == ["CellCountMismatchError"]
     assert errors[0]["index"] == 4
     assert "Number of row cells" in errors[0]["message"]
     assert "datasets/gov/example/City/name" in doc["property"]

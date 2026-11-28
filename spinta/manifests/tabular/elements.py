@@ -56,7 +56,7 @@ class Problem:
 
     line: str
     message: str
-    code: str = "TabularManifestError"
+    code: str
 
 
 @dataclass
@@ -72,7 +72,7 @@ class ElementTable:
     # Whether a duplicate model is renamed with a number suffix, as the reader does (`copy --rename-duplicates`).
     rename_duplicates: bool = False
 
-    def problem(self, line: str, message: str, code: str = "TabularManifestError") -> None:
+    def problem(self, line: str, message: str, code: str) -> None:
         self.problems.append(Problem(line, message, code))
         self.failed_lines.add(line)
 
@@ -130,7 +130,7 @@ def _make(
     key = (type_, path)
     existing = table.by_path.get(key)
     if existing is not None and not existing.implied:
-        table.problem(line, f"{type_.capitalize()} {path!r} is already defined.")
+        table.problem(line, f"{type_.capitalize()} {path!r} is already defined.", "DuplicateDefinitionError")
         return None
     given = _given(row, table.columns, _skip_columns(type_))
     if existing is not None:
@@ -291,7 +291,7 @@ def _describe_property(table: ElementTable, state: Any, row: dict[str, str], lin
     place = str(row["property"]).strip()
     model = getattr(state.model, "element", None) if state.model is not None else None
     if model is None:
-        table.problem(line, "Property is not inside a model.")
+        table.problem(line, "Property is not inside a model.", "WrongContextError")
         return None
     parent = _property_parent(table, model, place, line)
     element = _make(table, "property", _join(model.path, place), parent, line, row)
@@ -326,7 +326,7 @@ def _add_text_source(table: ElementTable, text: Element) -> None:
 def _describe_prefix(table: ElementTable, owner: Element | None, row: dict[str, str], line: str) -> Element | None:
     name = str(row["ref"]).strip()
     if not name:
-        table.problem(line, "Prefix does not have a name (the `ref` column).")
+        table.problem(line, "Prefix does not have a name (the `ref` column).", "MissingValueError")
         return None
     return _make(table, "prefix", _join(owner.path if owner else None, name), owner, line, row)
 
@@ -342,7 +342,7 @@ def _describe_enum(
     enum = named or (inherited if inherited is not None else "")
     item = str(row["source"] or "").strip() or str(row["prepare"] or "").strip()
     if not item:
-        table.problem(line, "At least source or prepare must be specified for an enum.")
+        table.problem(line, "At least source or prepare must be specified for an enum.", "MissingValueError")
         return None
     segments = [owner.path if owner else None, enum or None, escape(item)]
     element = _make(table, "enum", _join(*segments), owner, line, row)
@@ -354,7 +354,7 @@ def _describe_enum(
 def _describe_param(table: ElementTable, owner: Element | None, row: dict[str, str], line: str) -> Element | None:
     name = str(row["ref"]).strip()
     if not name:
-        table.problem(line, "Parameter must have a name.")
+        table.problem(line, "Parameter must have a name.", "MissingValueError")
         return None
     return _make(table, "param", _join(owner.path if owner else None, name), owner, line, row)
 
@@ -362,14 +362,14 @@ def _describe_param(table: ElementTable, owner: Element | None, row: dict[str, s
 def _describe_lang(table: ElementTable, owner: Element | None, row: dict[str, str], line: str) -> Element | None:
     code = str(row["ref"]).strip()
     if owner is None:
-        table.problem(line, "Language metadata needs an element above it.")
+        table.problem(line, "Language metadata needs an element above it.", "WrongContextError")
         return None
     return _make(table, "lang", _join(owner.path, code), owner, line, row)
 
 
 def _describe_scope(table: ElementTable, model: Element | None, row: dict[str, str], line: str) -> Element | None:
     if model is None:
-        table.problem(line, "Scope is not inside a model.")
+        table.problem(line, "Scope is not inside a model.", "WrongContextError")
         return None
     name = str(row["ref"]).strip()
     return _make(table, "scope", _join(model.path, name), model, line, row)
@@ -377,7 +377,7 @@ def _describe_scope(table: ElementTable, model: Element | None, row: dict[str, s
 
 def _describe_unique(table: ElementTable, model: Element | None, row: dict[str, str], line: str) -> Element | None:
     if model is None:
-        table.problem(line, "Unique is not inside a model.")
+        table.problem(line, "Unique is not inside a model.", "WrongContextError")
         return None
     columns = [c.strip() for c in str(row["ref"]).split(",") if c.strip()]
     return _make(table, "unique", _join(model.path, "_".join(columns)), model, line, row)
@@ -385,7 +385,7 @@ def _describe_unique(table: ElementTable, model: Element | None, row: dict[str, 
 
 def _describe_comment(table: ElementTable, owner: Element | None, row: dict[str, str], line: str) -> Element | None:
     if owner is None:
-        table.problem(line, "Comment needs an element above it.")
+        table.problem(line, "Comment needs an element above it.", "WrongContextError")
         return None
     owner.comments += 1
     return _make(table, "comment", _join(owner.path, f"#{owner.comments}"), owner, line, row)
@@ -418,7 +418,7 @@ def _describe_continuation(table: ElementTable, state: Any, row: dict[str, str],
     while target is not None and target.type == "append":
         target = target.parent
     if target is None:
-        table.problem(line, "Row does not continue an element.")
+        table.problem(line, "Row does not continue an element.", "WrongContextError")
         return None
 
     if target.type == "property":
@@ -445,7 +445,7 @@ def _describe_continuation(table: ElementTable, state: Any, row: dict[str, str],
     if target.type == "unique":
         return _describe_unique(table, owner, row, line)
 
-    table.problem(line, f"Updates are not supported in context of {target.type!r}.")
+    table.problem(line, f"Updates are not supported in context of {target.type!r}.", "UnsupportedInContextError")
     return None
 
 

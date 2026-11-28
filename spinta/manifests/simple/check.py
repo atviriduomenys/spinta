@@ -23,7 +23,7 @@ from spinta.manifests.helpers import load_manifest_nodes
 from spinta.manifests.inherit import inherit_manifest
 from spinta.manifests.simple.bases import DefaultBases, link_default_bases
 from spinta.manifests.simple.errors import (
-    READ_ERROR_CODE,
+    READ_ERROR_CODES,
     element_of,
     index_of_line,
     manifest_error,
@@ -203,7 +203,7 @@ def _with_errors(doc: SimpleManifest, log: TabularReadLog, errors: list[BaseErro
     manifests = list(out[MANIFEST_TYPE].values())
     for manifest in manifests:
         manifest["errors"] = [
-            e for e in manifest["errors"] if e["code"] == READ_ERROR_CODE and not _is_duplicate(e, doc_errors)
+            e for e in manifest["errors"] if e["code"] in READ_ERROR_CODES and not _is_duplicate(e, doc_errors)
         ]
     manifests[0]["errors"].extend(doc_errors)
     return out

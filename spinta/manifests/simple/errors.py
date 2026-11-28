@@ -13,6 +13,7 @@ from typing import Any
 
 from spinta.exceptions import BaseError
 from spinta.manifests.simple.types import ManifestError
+from spinta.manifests.tabular.helpers import READ_ERROR_KINDS
 
 # The column an error is about (3.3, `key`). Errors not listed have `null`.
 ERROR_KEYS: dict[str, str] = {
@@ -29,9 +30,12 @@ ERROR_KEYS: dict[str, str] = {
 # (`get_error_context`). They are not stored (3.3: `context` names the element).
 _INTERNAL_CONTEXT = frozenset({"component", "manifest", "schema", "entity", "attribute", "this"})
 
-# The code of a row that cannot be read (4.10). Read errors of rows are
-# always this code, or the class name of a `BaseError` raised by the reader.
-READ_ERROR_CODE = "TabularManifestError"
+# The code of a row error before the errors were split by kind (task 0001). It is still accepted for one release, so
+# that a stored read error with it is kept when the document is checked again.
+LEGACY_READ_ERROR_CODE = "TabularManifestError"
+
+# The codes of a row that cannot be read (4.10): the class name of each kind of row error, and the legacy code.
+READ_ERROR_CODES = frozenset({*READ_ERROR_KINDS, LEGACY_READ_ERROR_CODE})
 
 
 def read_error(code: str, message: str, index: int | None, context: dict[str, str] | None = None) -> ManifestError:

@@ -178,7 +178,7 @@ def test_lexer_error_in_a_formula_is_a_read_error_and_check_does_not_raise(spint
     text = CITIES + ",,,,bad,string,,,'''x''',,\n"
     checked = spinta._check_document(_doc(spinta, text))
     bad = _element(checked, "property", "datasets/gov/cities/City/bad")
-    assert [e["code"] for e in bad["errors"]] == ["TabularManifestError"]
+    assert [e["code"] for e in bad["errors"]] == ["FormulaSyntaxError"]
 
 
 def test_unknown_dataset_type_is_a_read_error_and_the_dataset_is_read_as_default(spinta):
@@ -187,11 +187,11 @@ def test_unknown_dataset_type_is_a_read_error_and_the_dataset_is_read_as_default
     doc = _doc(spinta, text)
     dataset = _element(doc, "dataset", "datasets/gov/locn")
     assert [(e["code"], e["message"], e["context"]) for e in dataset["errors"]] == [
-        ("TabularManifestError", "line 2: Unknown dataset.type `catalog`.", {"dataset": "datasets/gov/locn"}),
+        ("UnknownDatasetTypeError", "line 2: Unknown dataset.type `catalog`.", {"dataset": "datasets/gov/locn"}),
     ]
     assert dataset["errors"][0]["index"] == 1
     assert "datasets/gov/locn/City" in doc["model"]
-    assert _codes(doc) == ["TabularManifestError"]
+    assert _codes(doc) == ["UnknownDatasetTypeError"]
 
 
 def test_edited_element_loses_its_old_read_errors(spinta):
@@ -223,12 +223,12 @@ def test_wrong_cell_count_is_a_document_error_and_survives_the_check(spinta):
     # The problem is kept, because the document no longer has its source.
     doc = _doc(spinta, CITIES.replace(",,,,id,integer,,,,,", ",,,,id,integer"))
     problem = _manifest(doc)["errors"][0]
-    assert problem["code"] == "TabularManifestError"
+    assert problem["code"] == "CellCountMismatchError"
     checked = spinta._check_document(doc)
     assert problem in _manifest(checked)["errors"]
     # The row of `City/id` is gone, so the model's key names nothing. The error
     # names a property that is not in the document, so it goes to the manifest.
-    assert [e["code"] for e in _manifest(checked)["errors"]] == ["TabularManifestError", "PropertyNotFound"]
+    assert [e["code"] for e in _manifest(checked)["errors"]] == ["CellCountMismatchError", "PropertyNotFound"]
     assert _manifest(checked)["errors"][1]["context"] == {"model": "datasets/gov/cities/City", "property": "id"}
     assert _codes(checked) == []
 
@@ -407,7 +407,7 @@ def test_check_collects_read_errors_with_link_and_check_errors(spinta):
 
     errors = spinta.check(_doc(spinta, text))
 
-    assert [e["code"] for e in errors] == ["TabularManifestError", "UnresolvedReference"]
+    assert [e["code"] for e in errors] == ["CellCountMismatchError", "UnresolvedReference"]
     assert errors[0]["severity"] == "error"
     assert errors[0]["index"] == 4
     assert errors[1]["severity"] == "error"

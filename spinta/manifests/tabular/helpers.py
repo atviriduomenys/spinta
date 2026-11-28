@@ -140,7 +140,7 @@ ALLOWED_ARRAY_TYPES = [
 ALLOWED_NESTING_TYPES = ALLOWED_PARTIAL_TYPES + ALLOWED_ARRAY_TYPES + [DataTypeEnum.TEXT.value]
 
 
-def _record_error(log: TabularReadLog, line: str, element: Any, e: Exception) -> None:
+def _record_error(log: TabularReadLog, line: str, element: Any, e: BaseError) -> None:
     """Keep a read error with its row (4.10): on the element, or as a problem if there is none."""
     log.errors.append((line, e))
     code, message, context = _error_pair(e)
@@ -150,14 +150,15 @@ def _record_error(log: TabularReadLog, line: str, element: Any, e: Exception) ->
         log.table.problem(line, message, code)
 
 
-def _error_pair(e: Exception) -> tuple[str, str, dict[str, str]]:
-    """The code, the message and the context of a read error, as stored on an element (4.10)."""
-    if isinstance(e, TabularManifestError):
+def _error_pair(e: BaseError) -> tuple[str, str, dict[str, str]]:
+    """The code, the message and the context of a read error, as stored on an element (4.10).
+
+    The code is the class name of the error, so each kind of row error has its own code.
+    """
+    if isinstance(e, TabularReadError):
         # Its context names the row's place (for example the dataset), so it is kept.
         return type(e).__name__, e.message, dict(e.context)
-    if isinstance(e, BaseError):
-        return type(e).__name__, e.message, {}
-    return "TabularManifestError", str(e), getattr(e, "context", {})
+    return type(e).__name__, e.message, {}
 
 
 class TabularReadLog:
@@ -171,22 +172,22 @@ class TabularReadLog:
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, str]] = {}
-        self.errors: list[tuple[str, TabularManifestError]] = []
+        self.errors: list[tuple[str, BaseError]] = []
         # The element of each row, and the problems of rows that make none (section 7, change 2).
         self.table = ElementTable()
 
 
-class TabularManifestError(UserError):
-    """A manifest row or header cannot be read.
+class TabularReadError(UserError):
+    """A manifest row or header cannot be read. The base of every kind of row error.
 
-    It is a `BaseError`, so its code is its class name, `TabularManifestError`, and
-    it is reported as a handled error. The message is already rendered, with the
-    location of the row, so `template` is the message too, and `message` returns it
-    as it is.
+    It is never raised itself. Each kind is a subclass, and its class name is its code (`BaseError`), so code that
+    handles any row error catches this class. A row error is reported as a handled error.
 
-    `line` is the row label as the reader numbers it (the record number for
-    CSV, `{sheet}:{row}` for XLSX), `column` the column name, if known. `context`
-    is the place the error is about, as `context` of a stored error (3.3), e.g.
+    The message is already rendered, with the location of the row, so `template` is the message too, and `message`
+    returns it as it is.
+
+    `line` is the row label as the reader numbers it (the record number for CSV, `{sheet}:{row}` for XLSX), `column`
+    the column name, if known. `context` is the place the error is about, as `context` of a stored error (3.3), e.g.
     `{"dataset": "locn"}`.
     """
 
@@ -213,6 +214,71 @@ class TabularManifestError(UserError):
         return self.text
 
 
+class UnknownColumnError(TabularReadError):
+    """A header has a column that the table does not have. The rows of the table cannot be read without it."""
+
+
+class CellCountMismatchError(TabularReadError):
+    """A row has a different number of cells than the header."""
+
+
+class ConflictingDimensionError(TabularReadError):
+    """A row names more than one main dimension (`dataset`, `resource`, `base`, `model` or `property`)."""
+
+
+class UnknownDimensionError(TabularReadError):
+    """A row names no main dimension, and its `type` is not an additional dimension (`prefix`, `enum`, ...)."""
+
+
+class UnknownDatasetTypeError(TabularReadError):
+    """`dataset.type` is not a known type of dataset."""
+
+
+class UnknownAccessError(TabularReadError):
+    """The `access` cell is not a known access (4.5)."""
+
+
+class DuplicateDefinitionError(TabularReadError):
+    """A name, an id or a value is already defined in its scope, so this row defines it a second time."""
+
+
+class UnsupportedInContextError(TabularReadError):
+    """A kind of row is not supported in the context it is in, for example updates in a table that has none."""
+
+
+class WrongContextError(TabularReadError):
+    """A row is in a context that it must not be in, for example a property outside a model."""
+
+
+class MissingValueError(TabularReadError):
+    """A value that the row must have is missing, for example the name of a parameter."""
+
+
+class FormulaSyntaxError(TabularReadError):
+    """A formula, for example in `prepare`, does not parse."""
+
+
+class InvalidDtypeError(TabularReadError):
+    """A `type` cell does not parse, or has arguments that are not known."""
+
+
+class NoElementError(TabularReadError):
+    """A row is read without an error, and it makes no element.
+
+    Not expected: a row that is not blank makes an element or a problem (4.3). The reader reports such a row with this kind.
+    """
+
+
+class SourcePrepareConflictError(TabularReadError):
+    """The `source` and the `prepare` of an append row cannot be combined (4.6)."""
+
+
+# The kind of a row error, by its code (the class name). A stored read error is turned back into its kind by this.
+READ_ERROR_KINDS: dict[str, type[TabularReadError]] = {
+    kind.__name__: kind for kind in TabularReadError.__subclasses__()
+}
+
+
 def _location(path: str | None, line: str | int) -> str:
     """A message prefix for a row: `path:line`, or only the line when the rows have no path.
 
@@ -231,7 +297,7 @@ def _detect_header(
     unknown_columns = set(header[: len(DATASET)]) - set(DATASET)
     if unknown_columns:
         unknown_columns = ", ".join(sorted(unknown_columns, key=header.index))
-        raise TabularManifestError(f"{_location(path, line)}: Unknown columns: {unknown_columns}.")
+        raise UnknownColumnError(f"{_location(path, line)}: Unknown columns: {unknown_columns}.")
     return header
 
 
@@ -247,13 +313,13 @@ def _detect_dimension(
 
     if len(dimensions) > 1:
         dimensions = ", ".join([f"{k}: {row[k]}" for k in dimensions])
-        raise TabularManifestError(
+        raise ConflictingDimensionError(
             f"{_location(path, line)}: In one row only single dimension can be used, but found more than one: {dimensions}"
         )
 
     if row["type"]:
         if row["type"] not in EXTRA_DIMENSIONS:
-            raise TabularManifestError(
+            raise UnknownDimensionError(
                 f"{_location(path, line)}:type: Unknown additional dimension name {row['type']}."
             )
         return row["type"]
@@ -270,7 +336,7 @@ def _parse_spyna(
             return spyna.parse(formula)
         except LarkError as e:
             # Every lark error is a bad formula: a lexer error (`'''`) as well as a parse error.
-            reader.error(f"Error while parsing formula {formula!r}:\n{e}")
+            reader.error(f"Error while parsing formula {formula!r}:\n{e}", FormulaSyntaxError)
     return NA
 
 
@@ -304,7 +370,7 @@ class TabularReader:
     def append(self, row: dict[str, str]) -> None:
         if not self.allow_updates:
             if any(row.values()):
-                self.error(f"Updates are not supported in context of {self.type!r}.")
+                self.error(f"Updates are not supported in context of {self.type!r}.", UnsupportedInContextError)
 
     def release(self, reader: TabularReader = None) -> bool:
         raise NotImplementedError
@@ -322,8 +388,9 @@ class TabularReader:
     def leave(self) -> None:
         raise NotImplementedError
 
-    def error(self, message: str) -> None:
-        raise TabularManifestError(f"{_location(self.path, self.line)}: {message}", line=self.line)
+    def error(self, message: str, kind: type[TabularReadError]) -> None:
+        """Raise a row error of `kind`, with the location of this row."""
+        raise kind(f"{_location(self.path, self.line)}: {message}", line=self.line)
 
 
 class ManifestReader(TabularReader):
@@ -365,7 +432,7 @@ class DatasetReader(TabularReader):
                 dataset_type = self._unknown_type(dataset_type)
 
             if row["dataset"] in self.state.manifest.datasets:
-                self.error("Dataset already defined.")
+                self.error("Dataset already defined.", DuplicateDefinitionError)
 
             if dataset_type == "ns":
                 self.data = get_namespace_data(row, dataset_type, self.name)
@@ -394,7 +461,7 @@ class DatasetReader(TabularReader):
         With a log the error is kept on the dataset's element and the reader goes on, so the rows of the
         dataset are read too. Without a log the error is raised.
         """
-        error = TabularManifestError(
+        error = UnknownDatasetTypeError(
             f"{_location(self.path, self.line)}: Unknown dataset.type `{dataset_type}`.",
             line=self.line,
             context={"dataset": self.name},
@@ -445,7 +512,7 @@ class ResourceReader(TabularReader):
         backends = self.state.manifest.data["backends"]
 
         if self.name in backends:
-            self.error(f"Backend {self.name!r} with the same name already defined.")
+            self.error(f"Backend {self.name!r} with the same name already defined.", DuplicateDefinitionError)
 
         self.data = {
             "id": row["id"],
@@ -463,7 +530,7 @@ class ResourceReader(TabularReader):
         dataset = dataset.data if dataset else None
 
         if self.name in dataset["resources"]:
-            self.error("Resource with the same name already defined in ")
+            self.error("Resource with the same name already defined in ", DuplicateDefinitionError)
 
         self.data = {
             "id": row["id"],
@@ -561,7 +628,7 @@ class ModelReader(TabularReader):
                 dup += 1
             name = _name
         elif name in self.state.models:
-            self.error(f"Model {name!r} with the same name is already defined.")
+            self.error(f"Model {name!r} with the same name is already defined.", DuplicateDefinitionError)
 
         self.name = name
 
@@ -707,20 +774,27 @@ def _get_type_repr(dtype: DataType | str | None) -> str:
             else:
                 dtype = dtype.strip(" ")
         if additional_args:
-            if [
+            unknown_args = [
                 additional_arg
-                for additional_arg in additional_args.split(" ")
+                for additional_arg in additional_args.split()
                 if additional_arg not in [required.strip(" "), unique.strip(" ")]
-            ]:
-                raise TabularManifestError
+            ]
+            if unknown_args:
+                raise InvalidDtypeError(f"Invalid type arguments: {', '.join(unknown_args)}.")
         return f"{dtype}{args}{required}{unique}"
 
 
 def _resolve_dtype(reader: TabularReader, row: dict) -> dict:
-    dtype = _get_type_repr(row["type"])
+    try:
+        dtype = _get_type_repr(row["type"])
+    except InvalidDtypeError as e:
+        # Raised without the row, so the location of the row is added here, when there is a reader to add it.
+        if reader is None:
+            raise
+        reader.error(e.message, InvalidDtypeError)
     dtype = _parse_dtype_string(dtype)
     if dtype.get("error"):
-        reader.error(dtype["error"])
+        reader.error(dtype["error"], InvalidDtypeError)
     return dtype
 
 
@@ -883,7 +957,8 @@ def _datatype_handler(
         context = reader.state.stack[-1]
         reader.error(
             f"Property {reader.name!r} must be defined in a model context. "
-            f"Now it is defined in {context.name!r} {context.type} context."
+            f"Now it is defined in {context.name!r} {context.type} context.",
+            WrongContextError,
         )
     _check_if_property_already_set(reader, dtype["type"], given_name)
 
@@ -940,13 +1015,15 @@ def _string_datatype_handler(reader: PropertyReader, row: dict, dtype: dict = No
         context = reader.state.stack[-1]
         reader.error(
             f"Property {reader.name!r} must be defined in a model context. "
-            f"Now it is defined in {context.name!r} {context.type} context."
+            f"Now it is defined in {context.name!r} {context.type} context.",
+            WrongContextError,
         )
     existing_data = _check_if_property_already_set(reader, dtype["type"], given_name)
     if dtype["type"] == DataTypeEnum.TEXT.value and existing_data:
         reader.error(
             f"Property {reader.name!r} with the same name is already "
-            f"defined for this {reader.state.model.name!r} model."
+            f"defined for this {reader.state.model.name!r} model.",
+            DuplicateDefinitionError,
         )
 
     new_data = _initial_normal_property_schema(given_name, dtype, row)
@@ -972,13 +1049,15 @@ def _text_datatype_handler(reader: PropertyReader, row: dict, dtype: dict = None
         context = reader.state.stack[-1]
         reader.error(
             f"Property {reader.name!r} must be defined in a model context. "
-            f"Now it is defined in {context.name!r} {context.type} context."
+            f"Now it is defined in {context.name!r} {context.type} context.",
+            WrongContextError,
         )
     result = _check_if_property_already_set(reader, dtype["type"], given_name)
     if not (result and result["explicitly_given"] is False and result["type"] == DataTypeEnum.TEXT.value or not result):
         reader.error(
             f"Property {reader.name!r} with the same name is already "
-            f"defined for this {reader.state.model.name!r} model."
+            f"defined for this {reader.state.model.name!r} model.",
+            DuplicateDefinitionError,
         )
 
     new_data = _initial_text_property_schema(given_name, dtype, row)
@@ -1378,7 +1457,8 @@ def _check_if_property_already_set(reader: PropertyReader, given_type: str, full
             base = _extract_children_from_nested(base, name)
     if base and base["given_name"] == full_name and base["explicitly_given"]:
         reader.error(
-            f"Property {full_name!r} with the same name is already defined for this {reader.state.model.name!r} model."
+            f"Property {full_name!r} with the same name is already defined for this {reader.state.model.name!r} model.",
+            DuplicateDefinitionError,
         )
 
     # `given_type` is the bare data type (modifiers and arguments already
@@ -1413,7 +1493,7 @@ class AppendReader(TabularReader):
             try:
                 combine_source_prepare(row["source"], row["prepare"])
             except SourceNotCombinable as e:
-                self.error(str(e))
+                self.error(str(e), SourcePrepareConflictError)
 
     def release(self, reader: TabularReader = None) -> bool:
         return True
@@ -1452,7 +1532,8 @@ class PrefixReader(TabularReader):
 
         if self.name in prefixes:
             self.error(
-                f"Prefix {self.name!r} with the same name is already defined for this {node.name!r} {node.type}."
+                f"Prefix {self.name!r} with the same name is already defined for this {node.name!r} {node.type}.",
+                DuplicateDefinitionError,
             )
 
         self.data = {
@@ -1486,14 +1567,14 @@ class NamespaceReader(TabularReader):
 
     def read(self, row: dict[str, str]) -> None:
         if not row["dataset"]:
-            self.error('Namespace does not have a name (specified in "dataset" column)')
+            self.error('Namespace does not have a name (specified in "dataset" column)', MissingValueError)
 
         self.name = row["dataset"]
 
         manifest = self.state.manifest
 
         if self.name in manifest.namespaces:
-            self.error(f"Namespace {self.name!r} with the same name is already defined.")
+            self.error(f"Namespace {self.name!r} with the same name is already defined.", DuplicateDefinitionError)
 
         manifest.namespaces.add(self.name)
         self.rows.append(get_namespace_data(row, self.type, self.name))
@@ -1561,14 +1642,14 @@ class ParamReader(TabularReader):
 
     def _check_param_name(self, node: TabularReader, name: str) -> None:
         if "params" in node.data and name in node.data["params"]:
-            self.error(f"Parameter {name!r} with the same name already defined!")
+            self.error(f"Parameter {name!r} with the same name already defined!", DuplicateDefinitionError)
 
     def read(self, row: ManifestRow) -> None:
         node = self._get_node()
 
         self.name = row[REF]
         if not self.name:
-            self.error("Parameter must have a name.")
+            self.error("Parameter must have a name.", MissingValueError)
 
         self._check_param_name(node, self.name)
         self._ensure_params_list(node, self.name)
@@ -1638,7 +1719,7 @@ class EnumReader(TabularReader):
             source = str(prepare) if prepare is not NA else None
 
         if source is None:
-            self.error("At least source or prepare must be specified for an enum.")
+            self.error("At least source or prepare must be specified for an enum.", MissingValueError)
 
         self.data = {
             "id": row[ID],
@@ -1667,7 +1748,9 @@ class EnumReader(TabularReader):
         enum = node_data["enums"][self.name]
 
         if source in enum:
-            self.error(f"Enum {self.name!r} item {source!r} with the same value is already defined.")
+            self.error(
+                f"Enum {self.name!r} item {source!r} with the same value is already defined.", DuplicateDefinitionError
+            )
         enum[source] = self.data
 
     def append(self, row: ManifestRow) -> None:
@@ -1684,7 +1767,7 @@ class EnumReader(TabularReader):
 
     def leave(self) -> None:
         if self.opener_error:
-            self.error(self.opener_error)
+            self.error(self.opener_error, MissingValueError)
 
     def _get_node_data(self) -> PropertyRow:
         node: TabularReader = (
@@ -1706,7 +1789,7 @@ class LangReader(TabularReader):
         if not isinstance(
             reader, DatasetReader | ResourceReader | BaseReader | ModelReader | PropertyReader | EnumReader | LangReader
         ):
-            self.error(f"Language metadata is not supported on {reader.type}.")
+            self.error(f"Language metadata is not supported on {reader.type}.", UnsupportedInContextError)
             return
 
         if "lang" not in reader.data:
@@ -1718,7 +1801,8 @@ class LangReader(TabularReader):
 
         if self.name in lang:
             self.error(
-                f"Language {self.name!r} with the same name is already defined for this {reader.name!r} {reader.type}."
+                f"Language {self.name!r} with the same name is already defined for this {reader.name!r} {reader.type}.",
+                DuplicateDefinitionError,
             )
 
         lang[self.name] = {
@@ -1751,7 +1835,7 @@ class UniqueReader(TabularReader):
         reader = self.state.stack[-1]
 
         if not isinstance(reader, ModelReader | UniqueReader | AppendReader):
-            self.error(f"Unique reader is not supported for {reader.type}.")
+            self.error(f"Unique reader is not supported for {reader.type}.", UnsupportedInContextError)
             return
 
         if self.type not in reader.data:
@@ -1822,8 +1906,8 @@ class CommentReader(TabularReader):
         if value and find_enum_by_name(Access, value) is None:
             message = f"Unknown access {value!r}."
             if self.state.table is None:
-                self.error(message)
-            self.state.table.problem(self.line, message)
+                self.error(message, UnknownAccessError)
+            self.state.table.problem(self.line, message, UnknownAccessError.__name__)
 
     def read(self, row: ManifestRow) -> None:
         # Stored in `enter`, when the reader is pushed. By then the rows read
@@ -1857,14 +1941,14 @@ class ScopeReader(TabularReader):
         prepare = row[PREPARE]
 
         if not self.name:
-            self.error("Scope must have a ref.")
+            self.error("Scope must have a ref.", MissingValueError)
             return
 
         if node is None:
             raise NoModelDefined(dimension="Scope", name=self.name)
 
         if not prepare:
-            self.error("Scope must have a prepare row.")
+            self.error("Scope must have a prepare row.", MissingValueError)
             return
 
         if "scopes" not in node.data:
@@ -1873,7 +1957,10 @@ class ScopeReader(TabularReader):
         scopes = node.data["scopes"]
 
         if self.name in scopes:
-            self.error(f"Scope {self.name!r} with the same name is already defined for this {node.name!r} {node.type}.")
+            self.error(
+                f"Scope {self.name!r} with the same name is already defined for this {node.name!r} {node.type}.",
+                DuplicateDefinitionError,
+            )
             return
 
         parsed_prepare = _parse_spyna(self, prepare)
@@ -1966,7 +2053,7 @@ class State:
                 self.stack.pop()
                 try:
                     parent.leave()
-                except (TabularManifestError, BaseError) as e:
+                except BaseError as e:
                     # The error belongs to the reader that is leaving (for example a
                     # property whose `prepare` is not allowed), not to the row being read.
                     e.reader = parent
@@ -2028,8 +2115,8 @@ def _read_tabular_manifest_rows(
                 reader.element = element
             reader.read(row)
             released = list(state.release(reader))
-        except (TabularManifestError, BaseError) as e:
-            if isinstance(e, TabularManifestError) and e.line is None:
+        except BaseError as e:
+            if isinstance(e, TabularReadError) and e.line is None:
                 e.line = line
             if log is None:
                 raise
@@ -2041,12 +2128,12 @@ def _read_tabular_manifest_rows(
             continue
         if log is not None and element is None and line not in log.table.failed_lines:
             if not is_skipped_row(row):
-                log.table.problem(line, "This row does not make an element.")
+                log.table.problem(line, "This row does not make an element.", NoElementError.__name__)
         yield from released
 
     try:
         yield from state.release()
-    except (TabularManifestError, BaseError) as e:
+    except BaseError as e:
         if log is None:
             raise
         leaving = getattr(e, "reader", None)
@@ -2063,7 +2150,7 @@ def _check_row_size(
         header = ["header", "row"]
         table = [["∅" if x is None else x for x in v] for v in zip_longest(header, row)]
         table = tabulate(table, headers=["header", "row"])
-        raise TabularManifestError(
+        raise CellCountMismatchError(
             f"{_location(path, line)}: "
             "Number of row cells do not match table header, see what is "
             "missing, missing cells marked with ∅ symbol:\n"

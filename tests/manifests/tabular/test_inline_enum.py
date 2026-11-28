@@ -13,7 +13,10 @@ import pytest
 
 from spinta.lib import Spinta
 from spinta.manifests.simple.from_tabular import tabular_to_simple
-from spinta.manifests.tabular.helpers import TabularManifestError, _read_tabular_manifest_rows
+from spinta.manifests.tabular.helpers import (
+    MissingValueError,
+    _read_tabular_manifest_rows,
+)
 
 HEADER = [
     "dataset",
@@ -86,7 +89,7 @@ def test_bare_enum_row_is_an_error_of_its_row_and_its_items_are_kept(spinta):
     checked = spinta._check_document(_doc(spinta, CITY + ITEMS))
 
     assert _errors(spinta, checked) == [
-        ("TabularManifestError", "At least source or prepare must be specified for an enum.", 4),
+        ("MissingValueError", "At least source or prepare must be specified for an enum.", 4),
     ]
     assert set(checked["enum"]) == {
         "datasets/exp/enum/City/lytis/V",
@@ -110,9 +113,7 @@ def test_bare_enum_row_with_a_name_names_its_items(spinta):
 def test_bare_enum_row_is_raised_at_its_row_when_there_is_no_log():
     lines = ((str(i), r) for i, r in enumerate(csv.reader(io.StringIO(_text(CITY + ITEMS))), 1))
 
-    with pytest.raises(
-        TabularManifestError, match=r"^line 5: At least source or prepare must be specified for an enum.$"
-    ):
+    with pytest.raises(MissingValueError, match=r"^line 5: At least source or prepare must be specified for an enum.$"):
         list(_read_tabular_manifest_rows(None, lines))
 
 
@@ -120,7 +121,7 @@ def test_bare_enum_row_without_items_makes_no_element(spinta):
     checked = spinta._check_document(_doc(spinta, CITY + [{"type": "enum"}]))
 
     assert _errors(spinta, checked) == [
-        ("TabularManifestError", "At least source or prepare must be specified for an enum.", 4),
+        ("MissingValueError", "At least source or prepare must be specified for an enum.", 4),
     ]
     assert not checked.get("enum")
     assert not checked.get("append")
@@ -131,8 +132,8 @@ def test_item_without_source_or_prepare_is_an_error_of_its_row(spinta):
     checked = spinta._check_document(_doc(spinta, rows))
 
     assert _errors(spinta, checked) == [
-        ("TabularManifestError", "At least source or prepare must be specified for an enum.", 4),
-        ("TabularManifestError", "At least source or prepare must be specified for an enum.", 6),
+        ("MissingValueError", "At least source or prepare must be specified for an enum.", 4),
+        ("MissingValueError", "At least source or prepare must be specified for an enum.", 6),
     ]
 
 
@@ -144,7 +145,7 @@ def test_append_whose_prepare_is_not_a_call_is_an_error_of_its_row(spinta):
     checked = spinta._check_document(doc)
     assert _errors(spinta, checked) == [
         (
-            "TabularManifestError",
+            "SourcePrepareConflictError",
             "line 5: Source 'V' cannot be combined with prepare '\"Vyras\"', which is not a function call.",
             4,
         ),
@@ -162,7 +163,7 @@ def test_comment_with_unknown_access_is_an_error_of_its_row(spinta):
     rows = CITY + [{"type": "comment", "ref": "property", "access": "spinta:216", "prepare": 'update(property: "a")'}]
     checked = spinta._check_document(_doc(spinta, rows))
 
-    assert _errors(spinta, checked) == [("TabularManifestError", "Unknown access 'spinta:216'.", 4)]
+    assert _errors(spinta, checked) == [("UnknownAccessError", "Unknown access 'spinta:216'.", 4)]
     comment = checked["comment"]["datasets/exp/enum/City/lytis/#1"]
     assert comment["given"]["access"] == "spinta:216"
     assert comment["implied"]["access"] is None
@@ -194,6 +195,6 @@ def test_copy_of_a_file_with_an_unknown_comment_access_does_not_raise(tmp_path: 
     assert comment["errors"] == []
     (manifest,) = doc["manifest"].values()
     assert [(e["code"], e["message"], e["index"]) for e in manifest["errors"]] == [
-        ("TabularManifestError", "Unknown access 'spinta:216'.", 4)
+        ("UnknownAccessError", "Unknown access 'spinta:216'.", 4)
     ]
     assert Spinta().copy(str(path), "csv", on_error=None) is not None

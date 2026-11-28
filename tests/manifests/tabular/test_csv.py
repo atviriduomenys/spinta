@@ -6,7 +6,7 @@ import pytest
 from spinta import commands
 from spinta.core.config import RawConfig
 from spinta.core.enums import Access
-from spinta.manifests.tabular.helpers import TabularManifestError
+from spinta.manifests.tabular.helpers import CellCountMismatchError
 from spinta.testing.manifest import load_manifest_and_context
 
 
@@ -19,7 +19,7 @@ def test_csv_empty_column(rc: RawConfig, tmp_path: Path):
     """
     path = tmp_path / "manifest.csv"
     path.write_text(csv)
-    with pytest.raises(TabularManifestError):
+    with pytest.raises(CellCountMismatchError):
         load_manifest_and_context(rc, path)
 
 

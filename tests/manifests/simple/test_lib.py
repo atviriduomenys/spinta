@@ -15,10 +15,11 @@ import openpyxl
 import pytest
 
 import spinta.lib as lib
+from spinta.exceptions import DataTypeCannotBeUsedForNesting
 from spinta.lib import Spinta
 from spinta.manifests.simple.helpers import read_simple_rows
 from spinta.manifests.simple.types import SimpleManifest, SimpleManifestError
-from spinta.manifests.tabular.helpers import DATASET, TabularManifestError, striptable
+from spinta.manifests.tabular.helpers import DATASET, striptable
 from tests.manifests.simple.test_read import CSV_TABLE, golden
 
 
@@ -384,12 +385,12 @@ def test_table_stopped_by_a_row_is_reported_as_raised_and_not_written(spinta):
     seen = []
     result = spinta.copy(doc, "csv", on_error=lambda error, raised: seen.append((error["code"], raised)))
     assert result is None
-    assert seen == [("TabularManifestError", True)]
+    assert seen == [("DataTypeCannotBeUsedForNesting", True)]
 
 
 def test_table_stopped_by_a_row_is_raised_without_on_error(spinta):
     doc = spinta.copy(BAD_ROW_TABLE.encode("utf-8"), "ascii")
-    with pytest.raises(TabularManifestError):
+    with pytest.raises(DataTypeCannotBeUsedForNesting):
         spinta.copy(doc, "csv")
 
 
@@ -470,7 +471,7 @@ def test_prefix_without_a_name_is_reported_and_the_table_is_still_written(spinta
     doc = _doc_with_blank_prefix(spinta)
     seen = []
     data = spinta.copy(doc, "csv", on_error=lambda error, raised: seen.append((error["code"], raised)))
-    assert seen == [("TabularManifestError", False)]
+    assert seen == [("MissingValueError", False)]
     rows = _csv_rows(data)
     # The document has the prefix element as it was given, with no name. A table writes the given rows (3.1), so
     # the row is written as it is. The row that the reader cannot read is reported above.
@@ -486,7 +487,7 @@ def test_prefix_without_a_name_does_not_raise_without_on_error(spinta):
 def test_prefix_without_a_name_is_stored_on_the_simple_output(spinta):
     doc = _doc_with_blank_prefix(spinta)
     out = spinta.copy(doc, "simple")
-    assert [e["code"] for e in spinta.errors(out)] == ["TabularManifestError"]
+    assert [e["code"] for e in spinta.errors(out)] == ["MissingValueError"]
 
 
 def test_simple_output_stores_the_unresolved_reference_as_a_warning(spinta):

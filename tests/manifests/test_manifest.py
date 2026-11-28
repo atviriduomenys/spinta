@@ -19,7 +19,7 @@ from spinta.exceptions import (
     SameModelIntermediateTableMapping,
     UnableToMapIntermediateTable,
 )
-from spinta.manifests.tabular.helpers import TabularManifestError
+from spinta.manifests.tabular.helpers import InvalidDtypeError
 from spinta.testing.manifest import load_manifest, load_manifest_and_context
 from spinta.types.datatype import ArrayBackRef, BackRef
 
@@ -475,7 +475,7 @@ def test_property_unique_add(manifest_type, tmp_path, rc):
 
 @pytest.mark.manifests("internal_sql", "csv")
 def test_property_unique_add_wrong_type(manifest_type, tmp_path, rc):
-    with pytest.raises(TabularManifestError) as e:
+    with pytest.raises(InvalidDtypeError) as e:
         check(
             tmp_path,
             rc,
@@ -487,7 +487,7 @@ def test_property_unique_add_wrong_type(manifest_type, tmp_path, rc):
         """,
             manifest_type,
         )
-    assert "TabularManifestError" in str(e)
+    assert "InvalidDtypeError" in str(e)
 
 
 @pytest.mark.manifests("internal_sql", "csv")

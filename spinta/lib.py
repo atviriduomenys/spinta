@@ -54,7 +54,8 @@ from spinta.manifests.simple.types import (
 )
 from spinta.manifests.tabular.constants import DATASET
 from spinta.manifests.tabular.helpers import (
-    TabularManifestError,
+    READ_ERROR_KINDS,
+    TabularReadError,
     _read_ascii_tabular_manifest,
     _read_tabular_manifest_rows,
     _read_xlsx_manifest,
@@ -809,7 +810,15 @@ def _load_stop(loaded: LoadedDocument) -> Exception | None:
     table = loaded.log.table
     for element in table.elements:
         if element.errors:
-            return TabularManifestError(element.errors[0][1])
+            code, message, _ = element.errors[0]
+            kind = READ_ERROR_KINDS.get(code)
+            if kind is not None:
+                return kind(message)
+            # Another `BaseError` that the reader raised keeps its class, so it keeps its code.
+            for _, error in loaded.log.errors:
+                if type(error).__name__ == code:
+                    return error
+            return TabularReadError(message)
     if loaded.collector.raised:
         return loaded.collector.raised[0]
     return None

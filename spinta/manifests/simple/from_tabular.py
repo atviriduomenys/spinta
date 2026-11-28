@@ -22,7 +22,7 @@ from spinta.manifests.simple.types import (
     SimpleManifest,
 )
 from spinta.manifests.tabular.elements import Element, Problem
-from spinta.manifests.tabular.helpers import TabularManifestError, TabularReadLog, _read_tabular_manifest_rows
+from spinta.manifests.tabular.helpers import TabularReadError, TabularReadLog, _read_tabular_manifest_rows
 
 
 def _element_dict(element: Element, source: str) -> dict[str, Any]:
@@ -98,7 +98,7 @@ def tabular_to_simple(
     try:
         for _ in _read_tabular_manifest_rows(path, rows, rename_duplicates=rename_duplicates, log=log):
             pass
-    except TabularManifestError as e:
+    except TabularReadError as e:
         # No readable header: nothing else can be read (4.10).
         return _document(
             version=version,
@@ -106,7 +106,7 @@ def tabular_to_simple(
             source=source,
             columns=[],
             elements=[],
-            problems=[Problem(line=str(e.line or ""), message=str(e))],
+            problems=[Problem(line=str(e.line or ""), message=str(e), code=e.__class__.__name__)],
         )
     table = log.table
     return _document(
