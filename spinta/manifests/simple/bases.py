@@ -65,6 +65,17 @@ class DefaultBases:
 
     scope: frozenset[str]
     by_name: dict[str, list[DefaultModel]] = field(default_factory=dict)
+    # The paths of the models that may match. `None` is all of them. A copy with `include` matches only the models of
+    # its document, never the included ones (see `restricted`).
+    only: frozenset[str] | None = None
+    # The `simple` documents of the base manifests. A copy includes the targets of its matched base elements from
+    # them, so the base models are in the output (3.2). The index keeps them as they were read.
+    documents: list[SimpleManifest] = field(default_factory=list)
+
+    def restricted(self, paths: Iterable[str]) -> DefaultBases:
+        """The same index, for the models at `paths` only. Used when a second run gives the matched models their
+        base again: the models that matched in the first run match the same base, and no other model does (3.2)."""
+        return DefaultBases(scope=self.scope, by_name=self.by_name, only=frozenset(paths), documents=self.documents)
 
     def add(self, models: Iterable[DefaultModel]) -> None:
         for model in models:
@@ -130,6 +141,8 @@ def link_default_bases(context, manifest, bases: DefaultBases) -> None:
     manager = context.get("error_manager")
     for model in commands.get_models(context, manifest).values():
         if model.base is not None or model.name.startswith("_"):
+            continue
+        if bases.only is not None and model.name not in bases.only:
             continue
         candidates = bases.candidates(model.basename)
         if len(candidates) == 1:

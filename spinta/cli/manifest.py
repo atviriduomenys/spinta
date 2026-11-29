@@ -45,7 +45,11 @@ def copy(
         None,
         "-d",
         "--dataset",
-        help=("Dataset name. Mermaid: main dataset. RDF Turtle and JSON-LD: write only this dataset"),
+        help=(
+            "Dataset name. Mermaid: main dataset. RDF Turtle and JSON-LD: write only this dataset. CSV, XLSX, ASCII "
+            "and simple: the dataset whose models get the default bases (-b) and whose references get the includes "
+            "(-i). Needs -b or -i."
+        ),
     ),
     model: str | None = Option(
         None,
@@ -78,7 +82,9 @@ def copy(
         "--base",
         help=(
             "Default base manifest. A model without a base is matched to the one model of the same name, without its "
-            "dataset, in the default bases, and that model becomes its base. Can be given more than once."
+            "dataset, in the default bases, and that model becomes its base. Can be given more than once. Use it only "
+            "on the original manifest, not on the output of a previous copy. Combine it with -d to limit it to one "
+            "dataset."
         ),
     ),
     base_visibility: str | None = Option(
@@ -95,7 +101,8 @@ def copy(
         "--include",
         help=(
             "Manifest whose elements the references of the source manifests need. Only the referenced elements are "
-            "copied, and in `.simple.json` they have no `index`. Can be given more than once."
+            "copied, and in `.simple.json` they have no `index`. Can be given more than once. Use it only on the "
+            "original manifest, not on the output of a previous copy. Combine it with -d to limit it to one dataset."
         ),
     ),
     manifests: list[str] = Argument(None, help=("Source manifest files to copy from")),
@@ -330,6 +337,7 @@ def _copy_with_lib(
     """
     options = _copy_checked(
         fmt,
+        scoped=bool(base or include),
         source=source,
         access=access,
         dataset=dataset,

@@ -207,7 +207,7 @@ Arguments
   OPTIONAL. Output file name. If specified, manifest will be written to this file. If file extension is `.mmd`, UML diagram will be generated in Mermaid syntax. If file extension is `.ttl`, manifest will be written as RDF Turtle, see `RDF Turtle output`_. If file extension is `.jsonld`, JSON-LD context documents are written, see `JSON-LD context output`_.
 
 - ``<dataset-name>``
-  The name of the dataset. For Mermaid diagram, the specified dataset will not be wrapped in Mermaid class diagram `namespace <https://mermaid.js.org/syntax/classDiagram.html#define-namespace>`_. For RDF Turtle and JSON-LD, only models of the specified dataset are written, see `Dataset selection`_. The dataset must exist in the manifest, otherwise the command fails.
+  The name of the dataset. For Mermaid diagram, the specified dataset will not be wrapped in Mermaid class diagram `namespace <https://mermaid.js.org/syntax/classDiagram.html#define-namespace>`_. For RDF Turtle and JSON-LD, only models of the specified dataset are written, see `Dataset selection`_. For a table or ``simple`` output with ``-b`` or ``-i``, it is the dataset of the copy, see `Dataset scope`_. The dataset must exist in the manifest, otherwise the command fails.
 
 - ``-m <model-name>``
   JSON-LD only: write only this model, as its context document, see `JSON-LD context output`_.
@@ -225,9 +225,10 @@ If ``locn.txt`` has ``Country`` in the ``locn`` dataset, then ``datasets/gov/rc/
 
 - A model with no match, or with more than one model of its name in the default bases, gets a ``DefaultBaseNotFound`` error. The error is printed on stderr and counted in ``Total errors``. The output is still written, and the exit status stays ``0``.
 - ``--base-visibility`` takes a comma separated list of ``public``, ``package``, ``protected`` and ``private``. Only models with one of these visibilities get the error. By default all models do.
-- The default base manifests are read only to find the matches. Their models are not written, but the values of their models are inherited (see `Inherited values`_).
+- The default base manifests are read to find the matches. The models that the matches use are written with the output, as the targets of its base rows. The other models of the base manifests are not written, but the values that they give are inherited (see `Inherited values`_).
+- Use ``-b`` only on the original manifest, see `Copying an output again`_.
 - The option works with ``csv``, ``ascii``, ``xlsx`` and ``simple`` inputs, and with table, CSV, XLSX, Mermaid, RDF Turtle and ``simple`` outputs.
-- A model matched to a default base has no ``rdfs:subClassOf`` in RDF Turtle output, because the base model is not loaded.
+- A model matched to a default base has no ``rdfs:subClassOf`` in RDF Turtle output.
 
 Included manifests
 ------------------
@@ -244,6 +245,35 @@ If ``dsa.txt`` has ``country`` with the ``ref`` ``/locn/Country``, and ``include
 - The included manifests are read in the same formats as the source manifests: ``csv``, ``ascii``, ``xlsx`` and ``simple``.
 - In a ``.simple.json`` output, an included element has no ``index``, and keeps the ``given`` it has in its included manifest, with its ``implied``. Its ``given`` is what the included manifest wrote, so the output reads back with its included elements, and copying it to CSV gives the same rows as copying the source with ``-i``.
 - A reference that is not in the source manifests or in an included manifest stays unresolved, as it is without ``-i``.
+- Use ``-i`` only on the original manifest, see `Copying an output again`_.
+
+Dataset scope
+-------------
+
+With ``-b`` or ``-i``, the ``-d`` option names the dataset that the default bases and the included manifests apply to. It works with ``csv``, ``xlsx``, ``ascii`` and ``simple`` outputs. The output still has every model:
+
+.. code-block:: bash
+
+   spinta copy dataset.txt -b base.txt -i include.txt -d datasets/gov/rc/ar/uapi/countries -o manifest.csv
+
+- Only the models of that dataset are matched to a default base. The other models get no base, and no ``DefaultBaseNotFound`` error.
+- Only the references of the models of that dataset are followed for ``-i``. A reference from another dataset is not included, so it stays unresolved, as it is without ``-i``. The included elements that a followed reference brings in have their references followed too.
+- The output of a ``-d`` copy has the warnings of ``spinta check`` for the references outside the dataset.
+- The dataset must be a dataset of the source manifests. The included manifests are not searched for it. The option raises an error without ``-b`` or ``-i``, and for a dataset that the source manifests do not have.
+- Mermaid, RDF Turtle and JSON-LD outputs do not take this scope. There ``-d`` selects the models that are written, as above.
+
+Copying an output again
+-----------------------
+
+``-b`` and ``-i`` are for the original manifests only: the manifests that have no default bases and no included elements from an earlier copy.
+
+- The output of a copy with ``-b`` or ``-i`` must not be copied again with the same ``-b``. Its matched base rows and its included elements are rows of that output. The models of the output that have no base are matched to the default bases again, as if they were models of the original manifest, so a model with no match gets a ``DefaultBaseNotFound`` error.
+- Do not give ``-i`` for the output of an earlier copy either. Its included elements are rows of the output now, as above.
+- ``-d`` does not make this safe. The command below, on ``manifest.txt`` written by the copy above, reports a ``DefaultBaseNotFound`` error for ``Region``. ``Region`` is a row of ``manifest.txt`` now, and ``base.txt`` has no ``Region``:
+
+.. code-block:: bash
+
+   spinta copy manifest.txt -b base.txt -i include.txt -d datasets/gov/rc/ar/uapi/regions
 
 Inherited values
 ----------------

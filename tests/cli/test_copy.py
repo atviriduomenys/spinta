@@ -1734,6 +1734,7 @@ def test_copy_table_with_a_row_that_cannot_be_read_writes_the_output(context: Co
 _BASE_LOCN = striptable("""
     d    | r | b | m       | property | type    | ref | uri
     locn |   |   |         |          |         |     |
+         |   |   |         |          | prefix  | locn    | http://www.w3.org/ns/locn#
          |   |   | Country |          |         | id  | locn:Country
          |   |   |         | id       | integer |     |
          |   |   |         | code     | string  |     |
@@ -1949,6 +1950,186 @@ def test_copy_include_refuses_an_input_it_does_not_read_yet(context: Context, rc
 
     assert isinstance(result.exception, NotImplementedError)
     assert not (tmp_path / "out.csv").exists()
+
+
+_INCLUDE_COUNTRIES = striptable("""
+    d                                 | r | b | m       | property | type    | ref                                     | uri
+    datasets/gov/rc/ar/uapi/countries |   |   |         |          |         |                                         |
+         |   |   | Country |          |         | id                                      |
+         |   |   |         | id       | integer |                                         |
+         |   |   |         | region   | ref     | /datasets/gov/rc/ar/uapi/regions/Region |
+""")
+
+_INCLUDE_REGIONS = striptable("""
+    d                               | r | b | m      | property | type    | ref | uri
+    datasets/gov/rc/ar/uapi/regions |   |   |        |          |         |     |
+         |   |   | Region |          |         | id  |
+         |   |   |        | id       | integer |     |
+""")
+
+
+def test_copy_include_with_base_does_not_match_the_included_models(context: Context, rc, cli, tmp_path):
+    # `-b` matches the models of the main manifest only. `Region` comes from `-i`, and has no default base: it gets
+    # no error, as the included elements are not matched (3.1, 3.2). The table is written with the base row.
+    create_tabular_manifest(context, tmp_path / "locn.csv", _INCLUDE_LOCN)
+    create_tabular_manifest(context, tmp_path / "countries.csv", _INCLUDE_COUNTRIES)
+    create_tabular_manifest(context, tmp_path / "regions.csv", _INCLUDE_REGIONS)
+
+    result = cli.invoke(
+        rc,
+        [
+            "copy",
+            "-b",
+            tmp_path / "locn.csv",
+            "-i",
+            tmp_path / "regions.csv",
+            "-o",
+            tmp_path / "out.csv",
+            tmp_path / "countries.csv",
+        ],
+        fail=False,
+    )
+
+    assert result.exit_code == 0
+    assert "DefaultBaseNotFound" not in result.stdout + result.stderr
+    assert "Total errors" not in result.stdout + result.stderr
+    rows = list(csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text(encoding="utf-8"))))
+    assert any(row["base"] == "/locn/Country" for row in rows)
+    assert any(row["model"] == "Region" for row in rows)
+    # The base model is in the output, so the base of `Country` is found when the output is checked (3.2).
+    checked = cli.invoke(rc, ["check", tmp_path / "out.csv"], fail=False)
+    assert checked.exit_code == 0
+    assert "not found in the manifest" not in checked.stdout + checked.stderr
+
+
+# `-d` limits `-b` and `-i` to one dataset (3.1, 3.2). `towns` has a `Country` of its own, which gets the base only when
+# `towns` is in scope, and a `Town` with no base, which refers to `places`. `places` is included only for `towns`.
+_SCOPE_MAIN = striptable("""
+    d                                 | r | b | m       | property | type    | ref                                     | uri
+    datasets/gov/rc/ar/uapi/countries |   |   |         |          |         |                                         |
+         |   |   | Country |          |         | id                                      |
+         |   |   |         | id       | integer |                                         |
+         |   |   |         | region   | ref     | /datasets/gov/rc/ar/uapi/regions/Region |
+    datasets/gov/rc/ar/uapi/towns     |   |   |         |          |         |                                         |
+         |   |   | Country |          |         | id                                      |
+         |   |   |         | id       | integer |                                         |
+         |   |   | Town    |          |         | id                                      |
+         |   |   |         | id       | integer |                                         |
+         |   |   |         | place    | ref     | /datasets/gov/rc/ar/uapi/places/Place   |
+""")
+
+_SCOPE_PLACES = striptable("""
+    d                              | r | b | m     | property | type    | ref | uri
+    datasets/gov/rc/ar/uapi/places |   |   |       |          |         |     |
+         |   |   | Place |          |         | id  |
+         |   |   |       | id       | integer |     |
+""")
+
+_COUNTRIES = "datasets/gov/rc/ar/uapi/countries"
+_TOWNS = "datasets/gov/rc/ar/uapi/towns"
+
+
+def _scope_files(context, tmp_path) -> tuple[Path, Path, Path, Path]:
+    """The main manifest, and the base (`locn`), the includes of regions and places."""
+    create_tabular_manifest(context, tmp_path / "main.csv", _SCOPE_MAIN)
+    create_tabular_manifest(context, tmp_path / "locn.csv", _INCLUDE_LOCN)
+    create_tabular_manifest(context, tmp_path / "regions.csv", _INCLUDE_REGIONS)
+    create_tabular_manifest(context, tmp_path / "places.csv", _SCOPE_PLACES)
+    return tmp_path / "main.csv", tmp_path / "locn.csv", tmp_path / "regions.csv", tmp_path / "places.csv"
+
+
+@mark.parametrize(
+    "dataset, based, has_region, has_place, default_base_errors",
+    [
+        (_COUNTRIES, {f"{_COUNTRIES}/Country"}, True, False, 0),
+        (_TOWNS, {f"{_TOWNS}/Country"}, False, True, 1),
+    ],
+)
+def test_copy_dataset_limits_the_bases_and_the_includes_to_it(
+    context: Context, rc, cli, tmp_path, dataset, based, has_region, has_place, default_base_errors
+):
+    main, locn, regions, places = _scope_files(context, tmp_path)
+
+    result = cli.invoke(
+        rc,
+        [
+            "copy",
+            "-b",
+            locn,
+            "-i",
+            regions,
+            "-i",
+            places,
+            "-d",
+            dataset,
+            "-o",
+            tmp_path / "out.simple.json",
+            main,
+        ],
+        fail=False,
+    )
+
+    assert result.exit_code == 0
+    assert (result.stdout + result.stderr).count("has no match in the default bases") == default_base_errors
+    doc = json.loads((tmp_path / "out.simple.json").read_text(encoding="utf-8"))
+    models = doc["model"]
+    # Only the models of the dataset get a base. The other `Country` has none, and no error.
+    assert {path for path, element in models.items() if element.get("base")} == based
+    assert ("datasets/gov/rc/ar/uapi/regions/Region" in models) is has_region
+    assert ("datasets/gov/rc/ar/uapi/places/Place" in models) is has_place
+    # Every model of the document is written, whatever the dataset.
+    assert {"datasets/gov/rc/ar/uapi/towns/Town", f"{_COUNTRIES}/Country"} <= set(models)
+
+
+def test_copy_dataset_limits_the_bases_in_a_table(context: Context, rc, cli, tmp_path):
+    main, locn, regions, places = _scope_files(context, tmp_path)
+
+    def base_rows(*options) -> int:
+        result = cli.invoke(
+            rc,
+            ["copy", "-b", locn, "-i", regions, "-i", places, *options, "-o", tmp_path / "out.csv", main],
+            fail=False,
+        )
+        assert result.exit_code == 0
+        rows = csv.DictReader(io.StringIO((tmp_path / "out.csv").read_text(encoding="utf-8")))
+        return sum(1 for row in rows if row["base"] == "/locn/Country")
+
+    assert base_rows() == 2
+    assert base_rows("-d", _COUNTRIES) == 1
+    assert base_rows("-d", _TOWNS) == 1
+
+
+@mark.parametrize("name", ["out.ttl", "out.mmd"])
+def test_copy_dataset_of_an_rdf_or_mermaid_output_does_not_scope_the_bases(context: Context, rc, cli, tmp_path, name):
+    # There `-d` selects the models that are written. Every model is still matched, so `Town` gets its error.
+    main, locn, regions, places = _scope_files(context, tmp_path)
+
+    result = cli.invoke(
+        rc,
+        ["copy", "-b", locn, "-i", regions, "-i", places, "-d", _COUNTRIES, "-o", tmp_path / name, main],
+        fail=False,
+    )
+
+    assert result.exit_code == 0
+    assert "has no match in the default bases" in result.stdout + result.stderr
+
+
+@mark.parametrize(
+    "options, message",
+    [
+        (["-d", _COUNTRIES], "`dataset` does not apply to a `simple` result without `base` or `include`"),
+        (["-b", "locn.csv", "-d", "datasets/gov/rc/ar/uapi/missing"], "is not a dataset of the manifest"),
+    ],
+)
+def test_copy_dataset_is_refused_when_it_cannot_scope_the_copy(context: Context, rc, cli, tmp_path, options, message):
+    main, locn, _, _ = _scope_files(context, tmp_path)
+    options = [str(locn) if option == "locn.csv" else option for option in options]
+
+    result = cli.invoke(rc, ["copy", *options, "-o", tmp_path / "out.simple.json", main], fail=False)
+
+    assert isinstance(result.exception, ValueError)
+    assert message in str(result.exception)
+    assert not (tmp_path / "out.simple.json").exists()
 
 
 def test_copy_include_options_reach_the_library(context: Context, rc, cli, tmp_path, monkeypatch):

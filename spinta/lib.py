@@ -93,15 +93,20 @@ _IMPLEMENTED_READ = frozenset({"csv", "ascii", "xlsx", "simple"})
 
 # The options of 3.1 that each output takes. Any other value of an option raises.
 _OUTPUT_OPTIONS: dict[str, frozenset[str]] = {
-    "ascii": frozenset({"source", "access", "columns", "order_by", "format_names", "rename_duplicates", "implied"}),
-    "csv": frozenset({"source", "access", "order_by", "format_names", "rename_duplicates", "implied"}),
-    "xlsx": frozenset({"source", "access", "order_by", "format_names", "rename_duplicates", "implied"}),
+    "ascii": frozenset(
+        {"source", "access", "columns", "order_by", "format_names", "rename_duplicates", "implied", "dataset"}
+    ),
+    "csv": frozenset({"source", "access", "order_by", "format_names", "rename_duplicates", "implied", "dataset"}),
+    "xlsx": frozenset({"source", "access", "order_by", "format_names", "rename_duplicates", "implied", "dataset"}),
     "mermaid": frozenset({"dataset", "format_names", "rename_duplicates"}),
     "rdf": frozenset({"access", "dataset", "format_names", "rename_duplicates"}),
     "jsonld": frozenset({"dataset", "model"}),
-    "simple": frozenset(),
+    "simple": frozenset({"dataset"}),
 }
 _RENAMES = frozenset({"format_names", "rename_duplicates"})
+# The outputs where `dataset` is the dataset of the copy, which `base` and `include` apply to (`-d`). It is not a filter
+# of the output, and it needs `base` or `include`. In the other outputs it selects the models that are written.
+_SCOPED_BY_DATASET = frozenset({"ascii", "csv", "xlsx", "simple"})
 _DEFAULTS: dict[str, Any] = {
     "source": True,
     "access": "private",
@@ -219,7 +224,13 @@ class Spinta:
         error of the model, and the model is written without a base. `base_visibility`
         names the visibilities (`public`, `package`, `protected`, `private`) of the
         models that must match; the others get no error. `None` is all of them.
-        The base manifests are only read to build the match, and are then released.
+        The matched base models are written with the document, as the targets of its base elements (`include` keeps
+        them), so the output reads back with its bases. The base manifests are not written otherwise.
+
+        `dataset`, for a table or `simple` result with `base` or `include`, is the dataset of the copy: only its models
+        are matched to a default base, and only the references of its elements are included. The other models get no
+        base and no error, and their references are not followed. The output keeps every model. The dataset must be a
+        dataset of `manifest`. Without `base` or `include` the option raises.
 
         A value that a model or a property does not set (`status`, `visibility`,
         `access`, `uri`, `eli`, `title`, `description`) is inherited from its
@@ -232,8 +243,8 @@ class Spinta:
         `implied` (a table result only: `csv`, `xlsx`, `ascii`) writes the `implied` value of a `title`,
         `description`, `eli`, `status`, `visibility` or `access` cell that has no given value. A given value is
         kept. For a model, it also writes the uri that the model inherits from its base, when it has no given
-        `uri`; the URI that `implied` derives is not written. The base must be in the copy: a document written
-        with `base` does not keep the uri of its base. A `type` or `ref` that was downgraded (3.4) keeps its given
+        `uri`; the URI that `implied` derives is not written. A table with `base` keeps the base model in its rows, so
+        the uri is inherited when it is read back. A `type` or `ref` that was downgraded (3.4) keeps its given
         cell, and the downgrade is written as an `update(...)` comment row after the element. A table without
         `implied` has the given values only, so it reads back as given.
         It is refused with `base`: the `implied` of a document is the one it was written with.
@@ -300,15 +311,18 @@ class Spinta:
             )
             if not _is_document(manifest):
                 # A raw source is read to `simple`. Renaming happens in the read, so it is allowed (3.1).
-                _refuse_output_options("simple", {**options, "rename_duplicates": False})
+                scoped = bool(base or include)
+                _refuse_output_options("simple", {**options, "rename_duplicates": False}, scoped=scoped)
                 _refuse_implied_with_base(options, base)
                 bases = self._default_bases(base, base_visibility)
                 doc, stop = self._read_with_stop(manifest, format, rename_duplicates=rename_duplicates)
-                return self._simple_run(self._combined([doc], include), stop, bases)
+                if bases is not None:
+                    return self._matched_with_include([doc], include, stop, bases, options["dataset"])[0]
+                return self._simple_run(self._combined([doc], include, options["dataset"]), stop, bases)
             fmt = format or "simple"
             # The output is checked before any base is read, so a refused option raises before anything is loaded.
             _check_output_format(fmt)
-            _refuse_output_options(fmt, options)
+            _refuse_output_options(fmt, options, scoped=bool(base or include))
             _refuse_implied_with_base(options, base)
             docs = _checked_documents(manifest)
             bases = self._default_bases(base, base_visibility)
@@ -342,6 +356,7 @@ class Spinta:
         with self._lock:
             options = _copy_checked(
                 format,
+                scoped=bool(base or include),
                 source=source,
                 access=access,
                 dataset=dataset,
@@ -385,16 +400,20 @@ class Spinta:
     ) -> _CopyRun:
         """Write `docs` as one document (3.1), in `fmt`. `options` are checked by `_refuse_output_options`."""
         _check_output_format(fmt)
-        _refuse_output_options(fmt, options)
-        if fmt == "simple" and include and bases is not None:
-            # The default bases match the models of `docs` (3.1) before `include` adds the targets of their
-            # references. So the base element of a match is in the document that `include` keeps from, and
-            # the included elements get no default base of their own. One call then gives what two calls give.
-            matched = self._simple_run(self._combined(docs, ()), stop, bases)
-            return self._simple_run(self._combined([matched.output], include), stop, None, matched=matched.output)
-        doc = self._combined(docs, include)
-        if fmt == "simple":
-            return self._simple_run(doc, stop, bases)
+        _refuse_output_options(fmt, options, scoped=bases is not None or bool(include))
+        # `dataset` scopes the bases and the includes only in a table or `simple` result. In the others it selects the
+        # models that are written.
+        scope = options["dataset"] if fmt in _SCOPED_BY_DATASET else None
+        if bases is not None:
+            # The default bases match the models of `docs` only (3.1). The included elements get no base of their own.
+            run, bases = self._matched_with_include(docs, include, stop if fmt == "simple" else None, bases, scope)
+            if fmt == "simple":
+                return run
+            doc = run.output
+        else:
+            doc = self._combined(docs, include, scope)
+            if fmt == "simple":
+                return self._simple_run(doc, stop, bases)
         # The `implied` a document has is the one it was written with, unless this run merges documents or has
         # default bases that it did not have (see `_given_table`).
         keep_implied = len(docs) == 1 and bases is None
@@ -402,13 +421,53 @@ class Spinta:
             doc, fmt, bases, keep_implied=keep_implied, **{name: options[name] for name in _RENDER_OPTIONS}
         )
 
-    def _combined(self, docs: list[SimpleManifest], include: Sequence[SimpleManifest]) -> SimpleManifest:
+    def _matched_with_include(
+        self,
+        docs: list[SimpleManifest],
+        include: Sequence[SimpleManifest],
+        stop: Exception | None,
+        bases: DefaultBases,
+        dataset: str | None = None,
+    ) -> tuple[_CopyRun, DefaultBases]:
+        """`docs` with `include`, as a `simple` result, and the default bases that match it (3.1, 3.2).
+
+        The default bases match the models of `docs` before `include` adds the targets of their references. So the
+        base element of a match is in the document that `include` keeps from, and the included elements get no default
+        base of their own. One call then gives what two calls give.
+
+        The base models of the matches are included too, from the base manifests: `include` keeps only the targets of
+        the base elements, so the base reads back, and its inherited values are kept (3.2).
+
+        With `dataset` (`-d`), only the models of that dataset are matched, and only their references are included. The
+        other models get no base and no error (3.1, 3.2).
+
+        The returned bases are the ones to render with: a table is rendered from the document, and its errors are found
+        again by that render, so every unmatched model is reported once more there (see `_render`).
+        """
+        main_doc = self._combined(docs, (), dataset)
+        # Only the rows of `docs` match: an included model has no `index` (3.2), so it is no match, and it gets no
+        # error. The matched models are matched again by the second run, so they keep their inherited values, and
+        # the others keep the errors of the first run.
+        main = _rows_only(bases, main_doc, dataset)
+        matched = self._simple_run(main_doc, stop, main)
+        again = main.restricted(_matched_models(matched.output))
+        includes = [*include, *bases.documents]
+        doc = _without_colliding_bases(self._combined([matched.output], includes, dataset), again.only or frozenset())
+        run = self._simple_run(doc, stop, again, matched=matched.output)
+        return run, main
+
+    def _combined(
+        self, docs: list[SimpleManifest], include: Sequence[SimpleManifest], dataset: str | None = None
+    ) -> SimpleManifest:
         """The documents as one (3.1), with the elements of `include` that they need (3.2).
 
-        The included elements have no `index` (4.2), see `spinta.manifests.simple.include`.
+        The included elements have no `index` (4.2), see `spinta.manifests.simple.include`. With `dataset` (`-d`) only
+        the references of that dataset are followed, and it must be a dataset of `docs`.
         """
         doc = docs[0] if len(docs) == 1 else merge_documents(docs, version=self.version)
-        return include_documents(doc, _included_documents(include), version=self.version).doc
+        if dataset is not None and dataset not in doc.get("dataset", {}):
+            raise ValueError(f"`dataset` {dataset!r} is not a dataset of the manifest (3.1).")
+        return include_documents(doc, _included_documents(include), version=self.version, dataset=dataset).doc
 
     def _default_bases(
         self,
@@ -431,7 +490,9 @@ class Spinta:
             return None
         index = DefaultBases(scope=visibility_scope(base_visibility))
         for item in bases:
-            loaded = load_document(self._rc, self._base_document(item), check_names=None, strict_references=False)
+            doc = self._base_document(item)
+            index.documents.append(copy.deepcopy(doc))
+            loaded = load_document(self._rc, doc, check_names=None, strict_references=False)
             index.add(default_models(loaded.context, loaded.manifest))
         return index
 
@@ -760,6 +821,63 @@ def _checked_documents(manifest: Any) -> list[SimpleManifest]:
     return [scope_manifest_prefixes(doc) for doc in docs]
 
 
+def _rows_only(bases: DefaultBases, doc: SimpleManifest, dataset: str | None = None) -> DefaultBases:
+    """`bases`, for the models of `doc` that are its rows (`index` is set). Included models are not matched (3.2).
+
+    With `dataset` (`-d`), only the rows of that dataset are matched.
+    """
+    return bases.restricted(
+        path
+        for path, element in doc.get("model", {}).items()
+        if element["index"] is not None and (dataset is None or _dataset_of(element) == dataset)
+    )
+
+
+def _dataset_of(element: dict[str, Any]) -> str | None:
+    """The dataset that a model element is in, by its parent. `None` for a model without one."""
+    parent = element.get("parent")
+    return parent["path"] if parent is not None and parent["type"] == "dataset" else None
+
+
+def _without_colliding_bases(doc: SimpleManifest, matched: frozenset[str]) -> SimpleManifest:
+    """`doc`, without the default base elements that name a model of its rows (3.2).
+
+    A base element names its model by path, and the loader links it to the model of that path. When that model is a
+    row of the document, a dataset that is its own base, the link would go to the model itself. Such a base is left
+    out, so the model is matched to its default base again, as in the first run. The bases that the models give
+    themselves, and the other base elements, are kept. `doc` is returned as it is when there is none to leave out.
+    """
+    models = doc.get("model", {})
+    bases = doc.get("base", {})
+    collide = {
+        element["base"]
+        for path, element in models.items()
+        if path in matched
+        and element.get("base") in bases
+        and (element.get("implied") or {}).get("base") in models
+        and models[element["implied"]["base"]]["index"] is not None
+    }
+    if not collide:
+        return doc
+    out = copy.deepcopy(doc)
+    for element in out["model"].values():
+        if element.get("base") in collide:
+            element["base"] = None
+    for key in collide:
+        out["base"].pop(key, None)
+    return out
+
+
+def _matched_models(doc: SimpleManifest) -> list[str]:
+    """The paths of the models of `doc` that a default base matched: their `base` is a default base element (4.2)."""
+    bases = doc.get("base", {})
+    return [
+        path
+        for path, element in doc.get("model", {}).items()
+        if element.get("base") in bases and bases[element["base"]].get("index") is None
+    ]
+
+
 def _carry_default_base_errors(doc: SimpleManifest, matched: SimpleManifest) -> None:
     """Add to the elements of `doc` the `DefaultBaseNotFound` errors that `matched` stores on the same elements (3.1).
 
@@ -1008,11 +1126,12 @@ def _copy_options(
     }
 
 
-def _copy_checked(format: str, **options: Any) -> dict[str, Any]:
-    """The options of a copy to `format`, checked before anything is read or written (3.1)."""
+def _copy_checked(format: str, *, scoped: bool = False, **options: Any) -> dict[str, Any]:
+    """The options of a copy to `format`, checked before anything is read or written (3.1). `scoped` is whether the
+    copy has `base` or `include` (see `_refuse_output_options`)."""
     _check_output_format(format)
     checked = _copy_options(**options)
-    _refuse_output_options(format, checked)
+    _refuse_output_options(format, checked, scoped=scoped)
     return checked
 
 
@@ -1027,9 +1146,16 @@ def _refuse_implied_with_base(options: dict[str, Any], base: Sequence[Any] | Non
         )
 
 
-def _refuse_output_options(format: str, options: dict[str, Any]) -> None:
-    """An option that the output does not take raises, it is never ignored (3.1). `_OUTPUT_OPTIONS` says which."""
+def _refuse_output_options(format: str, options: dict[str, Any], *, scoped: bool = False) -> None:
+    """An option that the output does not take raises, it is never ignored (3.1). `_OUTPUT_OPTIONS` says which.
+
+    A table or `simple` result takes `dataset` only when the copy is `scoped`, that is with `base` or `include`. Without
+    them the dataset would do nothing, so it raises.
+    """
     for name, value in options.items():
+        if name == "dataset" and value is not None and format in _SCOPED_BY_DATASET and not scoped:
+            where = "a `simple` result" if format == "simple" else f"`{format}` output"
+            raise ValueError(f"`dataset` does not apply to {where} without `base` or `include` (3.1).")
         if value == _DEFAULTS[name] or name in _OUTPUT_OPTIONS[format]:
             continue
         if format == "simple" and name in _RENAMES:

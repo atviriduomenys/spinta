@@ -105,17 +105,21 @@ def test_match_is_written_as_a_base_row_before_the_model(spinta, locn):
     assert rows[model - 1]["base"] == "/locn/Country"
 
 
-def test_base_manifest_is_not_written(spinta, locn):
-    data = spinta.copy(_doc(spinta, AR), "csv", base=[locn])
+def test_only_the_matched_base_model_is_written(spinta, locn):
+    places = spinta.copy(PLACES.encode("utf-8"), "csv")
+    data = spinta.copy(_doc(spinta, AR), "csv", base=[places, locn])
 
     rows = _csv(data)
-    assert not any(row["dataset"] == "locn" for row in rows)
+    # The matched base model is written with its dataset, as the target of its base row (3.2). `Place` of the other
+    # base matches nothing, so its dataset and model are not written.
+    assert [row["model"] for row in rows if row["model"]] == ["Country", "Country"]
+    assert not any(row["dataset"] == "places" for row in rows)
     # The `uri` of the base is inherited, but a table has it only with `implied`, so the model has no uri here.
-    [country] = [row for row in rows if row["model"] == "Country"]
+    [country, base_country] = [row for row in rows if row["model"] == "Country"]
     assert country["uri"] == ""
-    # The prefix of the base is not written: no given cell of the table uses it (3.1). The base manifest is not
-    # in the copy, so its prefix is not in the document.
-    assert not any(row["type"] == "prefix" and row["ref"] == "locn" for row in rows)
+    assert base_country["uri"] == "locn:Country"
+    # The prefix of the base model is written with it, as its uri uses it.
+    assert any(row["type"] == "prefix" and row["ref"] == "locn" for row in rows)
 
 
 def test_every_base_is_searched_for_a_match(spinta, locn):
@@ -153,7 +157,8 @@ def test_model_with_no_match_is_reported_and_the_output_is_still_written(spinta,
     assert error["context"]["model"] == "datasets/gov/rc/ar/uapi/addr/Standalone"
     assert "no model named 'Standalone'" in error["message"]
     rows = _csv(data)
-    assert [row["model"] for row in rows if row["model"]] == ["Country", "Standalone"]
+    # The matched base model is written last, after the models of the document.
+    assert [row["model"] for row in rows if row["model"]] == ["Country", "Standalone", "Country"]
     assert [row["base"] for row in _base_rows(data)] == ["/locn/Country"]
 
 
@@ -341,18 +346,22 @@ def test_matched_base_without_include_is_not_a_base_of_a_loaded_model(spinta, lo
     assert spinta.check(doc) == []
 
 
-def test_one_call_with_include_and_base_gives_the_two_calls(spinta, locn):
-    # `include` and `base` in one copy give what the two copies give: the match is made before `include` looks
-    # for the targets of the references, so the matched base is kept.
+def test_one_call_with_include_and_base_keeps_the_inherited_values(spinta, locn):
+    # `include` and `base` in one copy: the match is made before `include` looks for the targets of the references,
+    # and the matched model is matched again by the run that adds them. So the model keeps its base, and the values
+    # it inherits from it (its `uri` here). A second copy has no base manifest, and inherited values are not stored
+    # (6.5), so the two copies have the same models and base elements, but only the one call inherits.
     locn_doc = spinta.copy(locn, "csv")
     main = _doc(spinta, AR)
 
     one = spinta.copy(main, "simple", include=[locn_doc], base=[locn])
     two = spinta.copy(spinta.copy(main, "simple", base=[locn]), "simple", include=[locn_doc])
 
-    assert one == two
-    assert "locn/Country" in one["model"]
-    assert "datasets/gov/rc/ar/uapi/addr//locn/Country" in one["base"]
+    assert set(one["model"]) == set(two["model"]) == {"datasets/gov/rc/ar/uapi/addr/Country", "locn/Country"}
+    assert set(one["base"]) == set(two["base"]) == {"datasets/gov/rc/ar/uapi/addr//locn/Country"}
+    country = one["model"]["datasets/gov/rc/ar/uapi/addr/Country"]
+    assert country["implied"]["base"] == "locn/Country"
+    assert country["implied"]["uri"]["concept"] == "http://www.w3.org/ns/locn#Country"
     assert spinta.check(one) == []
 
 

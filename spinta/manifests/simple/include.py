@@ -59,14 +59,16 @@ def include_documents(
     includes: Sequence[SimpleManifest],
     *,
     version: str,
+    dataset: str | None = None,
 ) -> Included:
     """`doc` with the elements of `includes` that its references need (3.2).
 
-    `doc` is returned as it is when nothing is needed from `includes`.
+    `doc` is returned as it is when nothing is needed from `includes`. With `dataset`, only the references of the
+    elements of `doc` in that dataset are followed; the elements that they bring in are followed as usual.
     """
     if not includes:
         return Included(doc)
-    pool = _Pool([doc, *includes])
+    pool = _Pool([doc, *includes], dataset)
     pool.run()
     pruned = [part for d in range(1, len(pool.docs)) if (part := pool.pruned(d)) is not None]
     keys = frozenset(key for key, d in pool.kept.items() if d > 0 and key[0] != MANIFEST_TYPE)
@@ -86,8 +88,9 @@ class _Pool:
     the document it is taken from.
     """
 
-    def __init__(self, docs: list[SimpleManifest]) -> None:
+    def __init__(self, docs: list[SimpleManifest], dataset: str | None = None) -> None:
         self.docs = docs
+        self.dataset = dataset
         self.elements: list[dict[Key, dict[str, Any]]] = [_elements_of(doc) for doc in docs]
         self.enums: list[dict[tuple[str | None, str], list[Key]]] = []
         self.owned: list[dict[Key, list[Key]]] = []
@@ -106,6 +109,9 @@ class _Pool:
         while self.queue:
             key = self.queue.popleft()
             d = self.kept[key]
+            if d == 0 and not self._in_scope(key):
+                # Only the elements of the dataset of the copy need their references (3.2). The others stay as they are.
+                continue
             element = self.elements[d][key]
             if element["parent"] is not None:
                 parent = element["parent"]
@@ -117,10 +123,27 @@ class _Pool:
         picked = [(key, element) for key, element in self.elements[d].items() if self.kept.get(key) == d]
         if not picked:
             return None
+        # The manifest a kept element comes from goes with it, even when the main document has a manifest of the same
+        # path: the columns of the included file are the columns of the document, so a given cell of the element is
+        # allowed by them (4.3). Merging joins the two manifests.
+        sources = {
+            element["parent"]["path"]
+            for _, element in picked
+            if element["parent"] is not None and element["parent"]["type"] == MANIFEST_TYPE
+        }
+        picked += [
+            (key, element)
+            for key, element in self.elements[d].items()
+            if key[0] == MANIFEST_TYPE and key[1] in sources and self.kept.get(key) != d
+        ]
         doc: SimpleManifest = {SPINTA_KEY: _copy.deepcopy(self.docs[d][SPINTA_KEY])}
         for (type_, path), element in picked:
             doc.setdefault(type_, {})[path] = _copy.deepcopy(element)
         return doc
+
+    def _in_scope(self, key: Key) -> bool:
+        """Whether the main element `key` is in the dataset of the copy. Every element is, without a dataset."""
+        return self.dataset is None or self._ancestor(key, 0, "dataset") == self.dataset
 
     # Lookup
 

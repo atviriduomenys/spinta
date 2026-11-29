@@ -352,7 +352,9 @@ def test_default_base_values_are_inherited_and_written(spinta):
 
     data = spinta.copy(_simple(spinta, DSA_NO_BASE), "csv", base=[_simple(spinta, LOCN)])
     rows = list(csv.DictReader(io.StringIO(data.decode("utf-8"))))
-    [country] = [r for r in rows if r["model"] == "Country"]
+    # The document's Country comes first, and the matched base Country is written after it (3.2).
+    [country, base_country] = [r for r in rows if r["model"] == "Country"]
+    assert base_country["uri"] == "locn:Country"
     # The title and the uri are inherited, so a table has them only with `implied`, and `implied` does not take
     # `base`. Without it the table has the given values only.
     assert (country["title"], country["uri"]) == ("", "")
