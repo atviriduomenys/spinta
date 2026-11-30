@@ -1,7 +1,7 @@
 Changes
 #######
 
-2.3.0 (unreleased)
+2.4.0 (unreleased)
 =====================
 
 Backwards incompatible:
@@ -41,6 +41,31 @@ New features:
 
 Bug fixes:
 
+- ``count()`` no longer fails with ``PropertyNotFound`` under a scope that
+  selects columns (``select(...)``), whether the scope is named in the URL or
+  granted in the token. A function in ``select`` is allowed when every
+  property it reads is in the scope. ``count()`` reads none, while
+  ``checksum()``, which reads the whole row, is refused (`#2111`_).
+
+.. _#2111: https://github.com/atviriduomenys/spinta/issues/2111
+
+2.3.0 (2026-11-30)
+=====================
+
+New features:
+
+- ``spinta copy`` generates DSA from WSDL 1.1 and 2.0 documents, given as a
+  local ``.wsdl`` file, a local ``.xml`` file with a WSDL root element or a
+  URL (``?wsdl`` or ``.wsdl``). A ``wsdl`` resource and a ``soap`` resource
+  for each SOAP operation are created. Request fields become ``input()``
+  resource parameters, the response element becomes a model, and XSD schemas
+  from WSDL ``types`` are converted with the existing XSD reader (`#1824`_).
+  SOAP headers are not generated, and WSDL 2.0 documents are converted, but
+  their data can not be read yet, because the ``soap`` backend reads only
+  WSDL 1.1.
+
+Bug fixes:
+
 - ``spinta copy`` from XSD no longer fails with "model already defined" when
   a ``complexType`` is used by both a top-level element and a nested element.
   The model created for the top-level element now gets a deduplicated name
@@ -52,15 +77,9 @@ Bug fixes:
   the manifest loader the same way as ``name[]`` rows from tabular manifests
   (`#2099`_).
 
-- ``count()`` no longer fails with ``PropertyNotFound`` under a scope that
-  selects columns (``select(...)``), whether the scope is named in the URL or
-  granted in the token. A function in ``select`` is allowed when every
-  property it reads is in the scope. ``count()`` reads none, while
-  ``checksum()``, which reads the whole row, is refused (`#2111`_).
-
+.. _#1824: https://github.com/atviriduomenys/spinta/issues/1824
 .. _#1469: https://github.com/atviriduomenys/spinta/issues/1469
 .. _#2099: https://github.com/atviriduomenys/spinta/issues/2099
-.. _#2111: https://github.com/atviriduomenys/spinta/issues/2111
 
 2.2.0 (2026-11-22)
 =====================
