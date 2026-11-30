@@ -1,5 +1,3 @@
-from datetime import UTC, datetime
-
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -12,6 +10,7 @@ from spinta.core.enums import Action
 from spinta.core.ufuncs import Expr, bind
 from spinta.exceptions import ModelNotFound
 from spinta.manifests.components import Manifest
+from spinta.utils.json import fix_data_for_json
 
 
 async def info_api_get(context: Context, request: Request, params: UrlParams, manifest: Manifest) -> Response:
@@ -56,15 +55,7 @@ def _read_update_times(context: Context, manifest: Manifest, model_names: list[s
     context.attach("transaction", validate_and_return_transaction, context, backend)
     query = Expr("or", *(Expr("eq", bind("model"), name) for name in model_names))
     rows = commands.getall(context, model_info, backend, query=query)
-    return {row["model"]: _format_update_time(row["last_updated_at"]) for row in rows}
-
-
-def _format_update_time(timestamp: datetime | None) -> str | None:
-    if timestamp is None:
-        return None
-    if timestamp.tzinfo is None:
-        timestamp = timestamp.replace(tzinfo=UTC)
-    return timestamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return {row["model"]: fix_data_for_json(row["last_updated_at"]) for row in rows}
 
 
 async def info_api_post(context: Context, request: Request, params: UrlParams, manifest: Manifest) -> Response:
