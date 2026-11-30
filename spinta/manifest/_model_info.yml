@@ -3,8 +3,6 @@ name: _model_info
 id: 2aac6abb-4124-49ea-82fd-e990db2c4fb2
 version: 855e4df9-5076-48ab-9a3d-0ebb7ae33b80
 access: open
-external:
-  pk: model
 unique:
   - [ model ]
 properties:
