@@ -1,6 +1,8 @@
 import itertools
 import json
+from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -851,6 +853,7 @@ def test_migrate_remove_model(migration_db: Engine, rc: RawConfig, cli: SpintaCl
         f"{drop_table(table_identifier=test_table_identifier.change_table_type(new_type=TableType.REDIRECT), remove_model_only=True)}"
         f"{drop_index(table_identifier=test_table_identifier, index_name='ix_Test/:redirect_redirect')}"
         f"{drop_table(table_identifier=test_table_identifier.change_table_type(new_type=TableType.FILE, table_arg='someFile'), remove_model_only=True)}"
+        "DELETE FROM _model_info WHERE _model_info.model = 'migrate/example/Test';\n\n"
         "COMMIT;\n"
         "\n"
     )
@@ -889,6 +892,89 @@ def test_migrate_remove_model(migration_db: Engine, rc: RawConfig, cli: SpintaCl
                 "migrate/example/__Test/:file/someFile",
             ],
         )
+
+
+def test_migrate_model_rename_and_removal_updates_model_info(
+    migration_db: Engine, rc: RawConfig, cli: SpintaCliRunner, tmp_path: Path
+):
+    context, rc = configure_migrate(
+        rc,
+        tmp_path,
+        """
+    d                  | r | b | m       | property | type
+    migrate/model_info |   |   |         |          |
+                       |   |   | Old     |          |
+                       |   |   |         | name     | string
+                       |   |   | Removed |          |
+                       |   |   |         | name     | string
+                       |   |   | Kept    |          |
+                       |   |   |         | name     | string
+    """,
+    )
+    manifest_path = str(tmp_path / "manifest.csv")
+    cli.invoke(rc, ["bootstrap", manifest_path])
+
+    old = "migrate/model_info/Old"
+    removed = "migrate/model_info/Removed"
+    kept = "migrate/model_info/Kept"
+    new = "migrate/model_info/New"
+    kept_row = {"model": kept, "_id": str(uuid4()), "last_updated_at": datetime(2026, 11, 30, 10)}
+    old_row = {"model": old, "_id": str(uuid4()), "last_updated_at": datetime(2026, 11, 30, 11)}
+    removed_row = {"model": removed, "_id": str(uuid4()), "last_updated_at": datetime(2026, 11, 30, 12)}
+    model_info = sa.Table("_model_info", sa.MetaData(), autoload_with=migration_db)
+    with migration_db.begin() as conn:
+        conn.execute(model_info.insert(), [kept_row, old_row, removed_row])
+
+    override_manifest(
+        context,
+        tmp_path,
+        """
+    d                  | r | b | m    | property | type
+    migrate/model_info |   |   |      |          |
+                       |   |   | New  |          |
+                       |   |   |      | name     | string
+                       |   |   | Kept |          |
+                       |   |   |      | name     | string
+    """,
+    )
+    rename_path = tmp_path / "rename.json"
+    rename_path.write_text(json.dumps({old: {"": new}}))
+    args = ["migrate", manifest_path, "-d", "migrate/model_info", "-r", rename_path]
+    plan = cli.invoke(rc, [*args, "-p"])
+    old_table = get_table_identifier(old)
+    new_table = get_table_identifier(new)
+    removed_table = get_table_identifier(removed)
+    removed_changelog = removed_table.change_table_type(new_type=TableType.CHANGELOG)
+    removed_redirect = removed_table.change_table_type(new_type=TableType.REDIRECT)
+
+    assert plan.output.endswith(
+        "BEGIN;\n\n"
+        f"{rename_table(old_table_identifier=old_table, new_table_identifier=new_table)}"
+        f"{rename_changelog(old_table_identifier=old_table, new_table_identifier=new_table)}"
+        f"{rename_redirect(old_table_identifier=old_table, new_table_identifier=new_table)}"
+        f"{rename_index(table_identifier=old_table, old_index_name='ix_Old__txn', new_index_name='ix_New__txn')}"
+        f"UPDATE _model_info SET model='{new}' WHERE _model_info.model = '{old}';\n\n"
+        f"{drop_table(table_identifier=removed_table, remove_model_only=True)}"
+        f"{drop_index(table_identifier=removed_table, index_name='ix_Removed__txn')}"
+        f"{drop_changelog(table_identifier=removed_changelog, remove_model_only=True)}"
+        f"{drop_table(table_identifier=removed_redirect, remove_model_only=True)}"
+        f"{drop_index(table_identifier=removed_table, index_name='ix_Removed/:redirect_redirect')}"
+        f"DELETE FROM _model_info WHERE _model_info.model = '{removed}';\n\n"
+        "COMMIT;\n\n"
+    )
+
+    query = sa.select(model_info.c.model, model_info.c._id, model_info.c.last_updated_at).order_by(model_info.c.model)
+    with migration_db.connect() as conn:
+        assert conn.execute(query).mappings().all() == [kept_row, old_row, removed_row]
+
+    expected_rows = [kept_row, {**old_row, "model": new}]
+    cli.invoke(rc, args)
+    with migration_db.connect() as conn:
+        assert conn.execute(query).mappings().all() == expected_rows
+
+    cli.invoke(rc, ["migrate", manifest_path, "-d", "migrate/model_info"])
+    with migration_db.connect() as conn:
+        assert conn.execute(query).mappings().all() == expected_rows
 
 
 def test_migrate_remove_base_from_model(migration_db: Engine, rc: RawConfig, cli: SpintaCliRunner, tmp_path: Path):
@@ -1025,6 +1111,7 @@ def test_migrate_rename_model(migration_db: Engine, rc: RawConfig, cli: SpintaCl
         f"{rename_changelog(old_table_identifier=ref_table_identifier, new_table_identifier=new_ref_table_identifier)}"
         f"{rename_redirect(old_table_identifier=ref_table_identifier, new_table_identifier=new_ref_table_identifier)}"
         f"{rename_index(table_identifier=ref_table_identifier, old_index_name='ix_Ref__txn', new_index_name='ix_NewRef__txn')}"
+        "UPDATE _model_info SET model='migrate/example/NewRef' WHERE _model_info.model = 'migrate/example/Ref';\n\n"
         f"{rename_table(old_table_identifier=test_table_identifier, new_table_identifier=new_table_identifier)}"
         f"{rename_changelog(old_table_identifier=test_table_identifier, new_table_identifier=new_table_identifier)}"
         f"{rename_redirect(old_table_identifier=test_table_identifier, new_table_identifier=new_table_identifier)}"
@@ -1032,6 +1119,7 @@ def test_migrate_rename_model(migration_db: Engine, rc: RawConfig, cli: SpintaCl
         f"{rename_index(table_identifier=new_table_identifier, old_index_name='ix_Test_someRef._id', new_index_name='ix_New_someRef._id')}"
         f"{rename_constraint(table_identifier=new_table_identifier, old_constraint_name='fk_Test_someRef._id_Ref', new_constraint_name='fk_New_someRef._id_NewRef')}"
         f"{rename_index(table_identifier=new_table_identifier, old_index_name='ix_Test__txn', new_index_name='ix_New__txn')}"
+        "UPDATE _model_info SET model='migrate/example/New' WHERE _model_info.model = 'migrate/example/Test';\n\n"
         "COMMIT;\n"
         "\n"
     )
@@ -2276,6 +2364,8 @@ def test_migrate_long_name_rename(migration_db: Engine, rc: RawConfig, cli: Spin
         'RENAME CONSTRAINT "uq_LongModelName_someInt" TO '
         '"uq_EvenLongerModelName_actualInt";\n'
         "\n"
+        "UPDATE _model_info SET model='datasets/gov/migrate/example/very/long/dataset/new/EvenLongerModelName' "
+        "WHERE _model_info.model = 'datasets/gov/migrate/example/very/long/dataset/name/LongModelName';\n\n"
         "COMMIT;\n"
         "\n"
     )
