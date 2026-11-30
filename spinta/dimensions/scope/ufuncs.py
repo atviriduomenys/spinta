@@ -1,5 +1,8 @@
+from spinta.backends import get_property_base_model
 from spinta.core.ufuncs import Bind, Expr, GetAttr, asttoexpr, ufunc
 from spinta.dimensions.scope.components import Scope, ScopeLoader
+from spinta.exceptions import ScopeArrayItemsOfNonArray
+from spinta.types.datatype import Array, Inherit
 
 
 @ufunc.resolver(ScopeLoader, Bind, Bind, name="getattr")
@@ -39,6 +42,15 @@ def validate_prepare(env: ScopeLoader, expr: Expr) -> None:
     if expr.name in ("bind", "getattr"):
         result = env.resolve(expr)
         env.resolve_property(result)
+        return
+    if expr.name == "filter" and len(expr.args) == 2 and expr.args[1] == []:
+        # `x[]`: all items of the array `x`.
+        prop = env.resolve_property(env.resolve(expr.args[0]))
+        dtype = prop.dtype
+        if isinstance(dtype, Inherit):
+            dtype = get_property_base_model(prop.model, prop.name).properties[prop.name].dtype
+        if not isinstance(dtype, Array):
+            raise ScopeArrayItemsOfNonArray(model=env.model.name, property=prop.place)
         return
     for arg in expr.args:
         env.call("validate_prepare", arg)

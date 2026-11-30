@@ -516,6 +516,17 @@ class UnknownPropertyType(UserError):
     template = "Unknown property type {type!r}."
 
 
+class ScopeUsesUndeclaredBaseProperty(UserError):
+    template = (
+        "A scope of model {model!r} uses {property!r}, which only its base model {base!r} has. Add {property!r} "
+        "to {model!r} as an inherit property to use it."
+    )
+
+
+class ScopeArrayItemsOfNonArray(UserError):
+    template = "A scope of model {model!r} uses {property}[], but {property!r} is not an array."
+
+
 class UnknownMethod(UserError):
     template = "Unknown method {name!r} with args {expr}."
 

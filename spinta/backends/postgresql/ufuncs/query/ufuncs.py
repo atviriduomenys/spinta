@@ -11,6 +11,7 @@ from sqlalchemy.sql.elements import UnaryExpression
 
 from spinta import commands, exceptions
 from spinta.auth import authorized
+from spinta.backends import get_property_base_model
 from spinta.backends.constants import BackendFeatures, TableType
 from spinta.backends.postgresql.ufuncs.query.components import (
     InheritForeignProperty,
@@ -592,6 +593,20 @@ def compare(env, op, dtype, value):
 @ufunc.resolver(PgQueryBuilder, ForeignProperty, object, names=COMPARE)
 def compare(env, op: str, fpr: ForeignProperty, value: Any):
     return env.call(op, fpr, fpr.right, value)
+
+
+@ufunc.resolver(PgQueryBuilder, Inherit, object, names=COMPARE)
+@ufunc.resolver(PgQueryBuilder, Inherit, type(None), names=["eq", "ne"])
+def compare(env, op: str, dtype: Inherit, value: Any):
+    # An inherited property is stored in its base model's table: compare it as the base property, whose
+    # resolvers check the value and handle references and arrays, against that table joined as for select.
+    base_prop = get_property_base_model(dtype.prop.model, dtype.prop.name).properties[dtype.prop.name]
+    table = env.get_joined_base_table(dtype.prop.model, dtype.prop.name)
+    model_table, env.table = env.table, table
+    try:
+        return env.call(op, base_prop.dtype, value)
+    finally:
+        env.table = model_table
 
 
 @ufunc.resolver(PgQueryBuilder, PrimaryKey, object, names=COMPARE)

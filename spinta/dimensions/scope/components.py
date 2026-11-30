@@ -3,6 +3,7 @@ from typing import Any
 from spinta.components import ExtraMetaData, Model
 from spinta.core.enums import Access, Status, Visibility
 from spinta.core.ufuncs import Env, Expr
+from spinta.exceptions import PropertyNotFound, ScopeUsesUndeclaredBaseProperty
 from spinta.manifests.components import Manifest
 from spinta.ufuncs.propertyresolver.components import PropertyResolver
 
@@ -61,4 +62,19 @@ class ScopeLoader(Env):
             resolver = PropertyResolver(self.context)
             resolver = resolver.init(model=self.model, ufunc_types=False)
             self.update(property_resolver=resolver)
-        return resolver.resolve_property(*args, **kwargs)
+        try:
+            return resolver.resolve_property(*args, **kwargs)
+        except PropertyNotFound as error:
+            # Queries read a base model's property only through the model's `inherit` property.
+            base = self.model.base
+            while base is not None and base.parent is not None:
+                try:
+                    prop = PropertyResolver(self.context).init(model=base.parent, ufunc_types=False)
+                    prop = prop.resolve_property(*args, **kwargs)
+                except PropertyNotFound:
+                    base = base.parent.base
+                    continue
+                raise ScopeUsesUndeclaredBaseProperty(
+                    model=self.model.name, property=prop.place, base=base.parent.name
+                ) from error
+            raise
