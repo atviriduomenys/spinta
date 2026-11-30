@@ -7,7 +7,13 @@ from authlib.oauth2.rfc6750.errors import InsufficientScopeError
 from starlette.requests import Request
 
 from spinta import commands, exceptions, spyna
-from spinta.auth import CUSTOM_SCOPES, authorized, custom_scope_name, granted_custom_scopes
+from spinta.auth import (
+    CUSTOM_SCOPES,
+    CustomScopeGrant,
+    authorized,
+    custom_scope_name,
+    granted_custom_scopes,
+)
 from spinta.commands import is_object_id, prepare
 from spinta.components import (
     Config,
@@ -27,6 +33,7 @@ from spinta.dimensions.scope.components import Scope
 from spinta.dimensions.scope.helpers import get_active_custom_scope
 from spinta.exceptions import InvalidPageKey, InvalidPageParameterCount, ModelNotFound
 from spinta.manifests.components import Manifest
+from spinta.types.datatype import Ref
 from spinta.ufuncs.querybuilder.components import QueryBuilder
 from spinta.ufuncs.querybuilder.ufuncs import Star
 from spinta.ufuncs.requestparamsbuilder.components import RequestParamsBuilder
@@ -441,10 +448,41 @@ def _apply_scope_select(params: UrlParams, allowed_args: list[dict]) -> None:
     allowed = {spyna.unparse(allowed) for allowed in allowed_args}
     for select in params.select:
         name = spyna.unparse(select)
-        # A function such as count() reads only the properties it names, which may be none.
-        is_function = isinstance(select, dict) and select.get("name") not in ("bind", "getattr")
-        if name not in allowed and not (is_function and _collect_field_refs(select) <= allowed):
+        if name not in allowed and not _function_within(select, allowed):
             raise exceptions.PropertyNotFound(property=name)
+
+
+# Functions that read whole rows, whichever properties they name.
+_ROW_FUNCTIONS = frozenset({"checksum"})
+
+
+def _function_within(select: Any, allowed: set[str]) -> bool:
+    """Whether `select` is a function reading only allowed properties: count(), or one naming only allowed ones."""
+    if not isinstance(select, dict) or select.get("name") in ("bind", "getattr", *_ROW_FUNCTIONS):
+        return False
+    reads = _collect_field_refs(select)
+    return reads <= allowed if reads else select.get("name") == "count"
+
+
+def _references_into(model: Model, params: UrlParams) -> list[str]:
+    """Paths in the request that follow a reference from `model` back into `model`."""
+    paths = set()
+    for expr in [*(params.select or []), *(params.query or []), *(params.sort or [])]:
+        # A reference alone is only the referenced id; following it reads the referenced object.
+        paths |= {ref for ref in _collect_field_refs(expr) if "." in ref and not ref.endswith("._id")}
+    if params.expand is not None:
+        # An expanded reference is followed; `expand()` without arguments expands every reference.
+        expanded = [spyna.unparse(arg) if isinstance(arg, dict) else arg for arg in params.expand] or model.flatprops
+        paths |= {f"{name}.*" for name in expanded}
+    found = []
+    for path in sorted(paths):
+        parts = path.split(".")
+        for i in range(1, len(parts)):
+            prop = model.flatprops.get(".".join(parts[:i]))
+            if prop is not None and isinstance(prop.dtype, Ref) and prop.dtype.model is model:
+                found.append(prop.place)
+                break
+    return found
 
 
 def _apply_scope(context: Context, params: UrlParams) -> None:
@@ -469,10 +507,16 @@ def _apply_scope(context: Context, params: UrlParams) -> None:
             raise InsufficientScopeError(
                 description=f"Missing scope: {custom_scope_name(context, model, scope.name, params.action)}"
             )
-        select_args, _ = _extract_scope_parts(scope.prepare)
-        selected = None if select_args is None else frozenset(spyna.unparse(arg) for arg in select_args)
+        select_args, filters = _extract_scope_parts(scope.prepare)
+        if filters and (references := _references_into(model, params)):
+            # The scope's filter limits the request's rows, not the rows a reference leads to.
+            raise exceptions.ScopeReferencesItsModel(model=model.name, scope=scope.name, property=references[0])
+        grant = CustomScopeGrant(
+            selected=None if select_args is None else frozenset(spyna.unparse(arg) for arg in select_args),
+            filters=filters,
+        )
         custom_scopes = context.get(CUSTOM_SCOPES) if context.has(CUSTOM_SCOPES) else {}
-        context.set(CUSTOM_SCOPES, {**custom_scopes, model.model_type(): selected})
+        context.set(CUSTOM_SCOPES, {**custom_scopes, model.model_type(): grant})
     if scope is not None:
         _apply_custom_scope(params, scope)
 

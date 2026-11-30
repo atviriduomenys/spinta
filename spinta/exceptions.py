@@ -267,6 +267,14 @@ class ScopeNamedLikeProperty(UserError):
     )
 
 
+class ScopeReferencesItsModel(UserError):
+    status_code = 403
+    template = (
+        "Model {model!r} is read through scope @{scope}, which limits its rows. {property!r} refers to the same "
+        "model, so it cannot be followed: the referenced rows may be outside the scope."
+    )
+
+
 class CustomScopeRequired(UserError):
     status_code = 400
     template = (

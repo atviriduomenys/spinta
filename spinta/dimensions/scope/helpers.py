@@ -54,7 +54,8 @@ def load_scopes(
 def link_scopes(context: Context, model: Model, scopes: dict[str, Scope]) -> None:
     if not scopes:
         return
-    if clash := next((name for name in scopes if name in model.properties), None):
+    # Nested and reserved (`_id`) properties are named the same way, so neither may share a scope's name.
+    if clash := next((name for name in scopes if name in model.flatprops or name.startswith("_")), None):
         raise exceptions.ScopeNamedLikeProperty(scope=clash, model=model.name)
     loader = ScopeLoader(context)
     loader.update(model=model)

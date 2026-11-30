@@ -15,9 +15,10 @@ Backwards incompatible:
   property scopes (``Model/@name``) towards their model, so a token holding
   such a scope that no contract defines is refused (`#2111`_).
 
-- A manifest with a scope named like a property of its model no longer loads,
-  because ``Model/@name`` already names the scope of that property. Rename such
-  scopes (`#2111`_).
+- A manifest with a scope named like a property of its model, a nested one
+  (``info.note``) included, or starting with ``_``, no longer loads, because
+  ``Model/@name`` already names the scope of that property. Rename such scopes
+  (`#2111`_).
 
 New features:
 
@@ -28,10 +29,15 @@ New features:
   scope. Client filters can only narrow the result. With several such scopes
   the URL must name one, and a scope the token does not grant is refused with
   403. ``getone`` returns 404 for an object outside the scope. ``changes`` and
-  writes stay refused for such clients (`#2111`_).
+  writes stay refused for such clients. A nested object or file the scope
+  selects only partly can't be read as a subresource, a hidden property needs
+  its own scope or one that names it, and under a scope with a filter a
+  reference back into the same model can't be followed. A scope below the
+  access level Spinta serves is not granted (`#2111`_).
 
-- ``spinta check`` rejects a scope named like a property of its model, because
-  ``Model/@name`` already names the scope of that property (`#2111`_).
+- ``spinta check`` rejects a scope named like a property of its model, a nested
+  one included, or starting with ``_``, because ``Model/@name`` already names
+  the scope of that property (`#2111`_).
 
 Bug fixes:
 
@@ -49,7 +55,8 @@ Bug fixes:
 - ``count()`` no longer fails with ``PropertyNotFound`` under a scope that
   selects columns (``select(...)``), whether the scope is named in the URL or
   granted in the token. A function in ``select`` is allowed when every
-  property it reads is in the scope (`#2111`_).
+  property it reads is in the scope. ``count()`` reads none, while
+  ``checksum()``, which reads the whole row, is refused (`#2111`_).
 
 .. _#1469: https://github.com/atviriduomenys/spinta/issues/1469
 .. _#2099: https://github.com/atviriduomenys/spinta/issues/2099

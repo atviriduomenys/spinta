@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 
+from spinta import commands
 from spinta.components import Context
 from spinta.core.config import RawConfig
 from spinta.manifests.tabular.helpers import striptable
@@ -167,14 +168,18 @@ def test_expand_does_not_reveal_a_model_the_token_does_not_grant(app: TestClient
 
 
 INTERNAL = """
-d | r | b | m | property      | type   | ref | prepare           | access
-example/internal              |        |     |                   |
-  |   |   | City              |        |     |                   |
-                              | scope  | ltu | country_code='lt' |
-  |   |   |   | name          | string |     |                   | protected
-  |   |   |   | country_code  | string |     |                   | protected
-  |   |   |   | info          | object |     |                   | protected
-  |   |   |   | info.note     | string |     |                   | protected
+d | r | b | m | property      | type   | ref    | prepare                 | access
+example/internal              |        |        |                         |
+  |   |   | City              |        |        |                         |
+                              | scope  | ltu    | country_code='lt'       |
+                              | scope  | notes  | select(name, info.note) |
+                              | scope  | secret | country_code='lt'       | private
+  |   |   |   | name          | string |        |                         | protected
+  |   |   |   | country_code  | string |        |                         | protected
+  |   |   |   | info          | object |        |                         | protected
+  |   |   |   | info.note     | string |        |                         | protected
+  |   |   |   | info.secret   | string |        |                         | protected
+  |   |   |   | twin          | ref    | City   |                         | protected
 """
 
 
@@ -185,10 +190,27 @@ def internal_app(rc: RawConfig, tmp_path: Path, postgresql: str, request: pytest
     )
     app = create_test_client(context)
     app.authmodel("example/internal/City", ["insert"])
-    for name, code in (("Vilnius", "lt"), ("Riga", "lv")):
-        resp = app.post("/example/internal/City", json={"name": name, "country_code": code, "info": {"note": name}})
-        assert resp.status_code == 201, resp.text
+    riga = app.post(
+        "/example/internal/City", json={"name": "Riga", "country_code": "lv", "info": {"note": "Riga", "secret": "x"}}
+    )
+    assert riga.status_code == 201, riga.text
+    # Vilnius refers to Riga, a city outside the `ltu` scope.
+    resp = app.post(
+        "/example/internal/City",
+        json={
+            "name": "Vilnius",
+            "country_code": "lt",
+            "info": {"note": "Vilnius", "secret": "y"},
+            "twin": {"_id": riga.json()["_id"]},
+        },
+    )
+    assert resp.status_code == 201, resp.text
     return app
+
+
+def _ids(app: TestClient) -> dict[str, str]:
+    app.authorize(["uapi:/example/internal/City/:getall"], strict_set=True)
+    return {row["name"]: row["_id"] for row in app.get("/example/internal/City").json()["_data"]}
 
 
 def test_internal_backend_limits_rows_by_scope(internal_app: TestClient):
@@ -245,3 +267,100 @@ def test_function_over_a_column_outside_the_scope_is_refused(app: TestClient):
     app.authorize(_scopes("@names/:getall", "@names/:search"), strict_set=True)
 
     assert error(app.get("/example/City?select(max(country_code))")) == "PropertyNotFound"
+
+
+def test_checksum_is_refused_under_a_column_scope(internal_app: TestClient):
+    # checksum() reads every column of the row, also the ones the scope leaves out.
+    internal_app.authorize(["uapi:/example/internal/City/@notes/:search"], strict_set=True)
+
+    assert error(internal_app.get("/example/internal/City?select(checksum())")) == "PropertyNotFound"
+
+
+def test_partly_selected_subresource_is_refused(internal_app: TestClient):
+    # The scope selects `info.note` only, so `info` as a whole would also give `info.secret`.
+    vilnius = _ids(internal_app)["Vilnius"]
+    internal_app.authorize(["uapi:/example/internal/City/@notes/:getone"], strict_set=True)
+
+    resp = internal_app.get(f"/example/internal/City/{vilnius}/info")
+
+    assert resp.status_code == 403, resp.text
+    assert "y" not in resp.text
+
+
+def test_hidden_property_needs_more_than_a_scope_without_select(internal_app: TestClient):
+    vilnius = _ids(internal_app)["Vilnius"]
+    model = commands.get_model(
+        internal_app.context, internal_app.context.get("store").manifest, "example/internal/City"
+    )
+    model.properties["info"].hidden = True
+    internal_app.authorize(["uapi:/example/internal/City/@ltu/:getone"], strict_set=True)
+
+    assert internal_app.get(f"/example/internal/City/{vilnius}/info").status_code == 403
+
+
+def test_scope_is_granted_only_for_the_actions_in_the_token(internal_app: TestClient):
+    vilnius = _ids(internal_app)["Vilnius"]
+    internal_app.authorize(["uapi:/example/internal/City/@ltu/:getall"], strict_set=True)
+
+    assert internal_app.get("/example/internal/City").status_code == 200
+    assert internal_app.get('/example/internal/City?name="Vilnius"').status_code == 403
+    assert internal_app.get(f"/example/internal/City/{vilnius}").status_code == 403
+
+
+@pytest.mark.parametrize("query", ["select(name, twin.name)", 'twin.name="Riga"', "sort(twin.name)", "expand(twin)"])
+def test_reference_back_into_the_model_is_refused_under_a_row_scope(internal_app: TestClient, query: str):
+    # `twin` of Vilnius is Riga, outside the scope; following it would read Riga's columns.
+    internal_app.authorize(
+        ["uapi:/example/internal/City/@ltu/:getall", "uapi:/example/internal/City/@ltu/:search"], strict_set=True
+    )
+
+    resp = internal_app.get(f"/example/internal/City?{query}")
+
+    assert error(resp) == "ScopeReferencesItsModel", resp.text
+    assert "Riga" not in resp.text
+
+
+def test_reference_id_is_allowed_under_a_row_scope(internal_app: TestClient):
+    internal_app.authorize(["uapi:/example/internal/City/@ltu/:search"], strict_set=True)
+
+    resp = internal_app.get("/example/internal/City?select(name, twin)")
+
+    assert resp.status_code == 200, resp.text
+    assert listdata(resp, "name") == ["Vilnius"]
+
+
+PAGED = """
+d | r | b | m | property | type   | ref   | prepare             | access
+example/paged            |        |       |                     |
+  |   |   | Town         |        |       | page(code, size: 1) |
+                         | scope  | names | select(name)        |
+  |   |   |   | name     | string |       |                     | protected
+  |   |   |   | code     | string |       |                     | protected
+"""
+
+
+@pytest.mark.parametrize("path", ["", "/:format/csv", "/:format/jsonl", "/:format/ascii"])
+def test_page_key_outside_a_column_scope_is_not_returned(
+    rc: RawConfig, tmp_path: Path, postgresql: str, request: pytest.FixtureRequest, path: str
+):
+    # Town is paged by `code`; the page cursor carries its values, so it must stay out like `code` itself.
+    context = bootstrap_manifest(
+        rc.fork({"access": "protected"}), PAGED, backend=postgresql, tmp_path=tmp_path, request=request
+    )
+    app = create_test_client(context)
+    app.authmodel("example/paged/Town", ["insert"])
+    for name, code in (("A", "code-a"), ("B", "code-b")):
+        assert app.post("/example/paged/Town", json={"name": name, "code": code}).status_code == 201
+    app.authorize(["uapi:/example/paged/Town/@names/:getall"], strict_set=True)
+
+    resp = app.get(f"/example/paged/Town{path}")
+
+    assert resp.status_code == 200, resp.text
+    assert "_page" not in resp.text and "code-" not in resp.text
+
+
+def test_scope_below_the_served_access_level_is_not_granted(internal_app: TestClient):
+    # `secret` is private, and this Spinta serves protected data and above.
+    internal_app.authorize(["uapi:/example/internal/City/@secret/:getall"], strict_set=True)
+
+    assert internal_app.get("/example/internal/City").status_code == 403

@@ -129,7 +129,25 @@ several scopes of the model, the URL must name one, e.g.
 ``/geo/Country/@ltu``. A scope the client does not have is refused with 403.
 ``changes`` and writes are not available through custom scopes.
 
-A custom scope can't have the name of a property of its model, because
+Under a custom scope:
+
+- a function in ``select(...)`` may read only the scope's columns.
+  ``count()`` reads none and is allowed, while ``checksum()``, which reads
+  the whole row, is refused;
+- a nested object or file that the scope selects only partly, e.g.
+  ``info`` under ``select(info.note)``, can't be read as a subresource
+  (``/Country/{id}/info``);
+- a hidden property needs its own scope, or a scope that names it in
+  ``select(...)``;
+- if the scope has a filter, a reference back into the same model can't be
+  followed (``select(capital.name)``, ``expand(capital)``), because the
+  referenced rows may be outside the scope. The reference itself, which is
+  only an id, can be read;
+- a scope whose ``access`` is below the access level Spinta serves is not
+  granted.
+
+A custom scope can't have the name of a property of its model, a nested one
+(``info.note``) included, or a name starting with ``_``, because
 ``Model/@name`` already names that property's scope.
 
 A client that has access to the model itself can still name a scope in the URL

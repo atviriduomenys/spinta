@@ -1056,9 +1056,17 @@ def authorized(
 
 
 # Request context key: models this request reads through a custom scope (`Model/@scope`) the token grants,
-# mapped to the property names the scope selects, or None when it selects all of them.
+# mapped to a `CustomScopeGrant`.
 CUSTOM_SCOPES = "auth.custom_scopes"
 CUSTOM_SCOPE_ACTIONS = (Action.GETALL, Action.SEARCH, Action.GETONE)
+
+
+@dataclasses.dataclass(frozen=True)
+class CustomScopeGrant:
+    """What a custom scope gives: its selected property names (None for all) and its filters."""
+
+    selected: frozenset[str] | None
+    filters: list[dict]
 
 
 def custom_scope_name(context: Context, model: Model, scope: str, action: Action) -> str:
@@ -1070,28 +1078,55 @@ def granted_custom_scopes(context: Context, model: Model, action: Action) -> lis
     """Names of the model's custom scopes the token grants for a read action."""
     if action not in CUSTOM_SCOPE_ACTIONS:
         return []
+    config: Config = context.get("config")
     token = context.get("auth.token")
-    return [name for name in model.scopes if token.valid_scope(custom_scope_name(context, model, name, action))]
+    return [
+        name
+        for name, scope in model.scopes.items()
+        # A scope below the access level this Spinta serves is not served, like a property would not be.
+        if config.access <= (model.access if scope.access is None else scope.access)
+        and token.valid_scope(custom_scope_name(context, model, name, action))
+    ]
+
+
+def custom_scope_grant(context: Context, model: Model) -> CustomScopeGrant | None:
+    """The custom scope this request reads `model` through, if access to it comes from one."""
+    if not context.has(CUSTOM_SCOPES):
+        return None
+    return context.get(CUSTOM_SCOPES).get(model.model_type())
+
+
+def _selects_whole(selected: frozenset[str], place: str) -> bool:
+    return any(place == name or place.startswith(f"{name}.") for name in selected)
+
+
+def custom_scope_selects_whole(context: Context, prop: Property) -> bool:
+    """Whether the custom scope, if any, gives all of `prop` rather than only some of its nested properties."""
+    grant = custom_scope_grant(context, prop.model)
+    return grant is None or grant.selected is None or _selects_whole(grant.selected, prop.place)
 
 
 def granted_by_custom_scope(context: Context, node: Namespace | Model | Property, action: Action) -> bool:
     """Whether the custom scope this request reads through grants `node`, for reading only."""
-    if not context.has(CUSTOM_SCOPES):
-        return False
     actions = action if isinstance(action, list | tuple) else [action]
+    model = node.model if isinstance(node, Property) else node
+    if not isinstance(model, Model) or (grant := custom_scope_grant(context, model)) is None:
+        return False
+    # The token was checked for the request's action when the scope was applied. Reading then checks properties
+    # with other read actions too (the SQL backend's getone checks `getall`), so any read action is allowed here.
     if any(act not in CUSTOM_SCOPE_ACTIONS for act in actions):
         return False
-    model = node.model if isinstance(node, Property) else node
-    if not isinstance(model, Model) or model.model_type() not in (custom_scopes := context.get(CUSTOM_SCOPES)):
-        return False
-    selected = custom_scopes[model.model_type()]
-    if isinstance(node, Property) and selected is not None:
-        # A nested property is allowed with its parent, and a parent with any of its selected children.
-        return any(
-            name == node.place or name.startswith(f"{node.place}.") or node.place.startswith(f"{name}.")
-            for name in selected
-        )
-    return True
+    if not isinstance(node, Property):
+        return True
+    if node.hidden:
+        # A hidden property needs its own scope, or a scope that names it.
+        return grant.selected is not None and _selects_whole(grant.selected, node.place)
+    if grant.selected is None:
+        return True
+    # A parent is allowed as the path to its selected children; `custom_scope_selects_whole` guards reading it whole.
+    return _selects_whole(grant.selected, node.place) or any(
+        name.startswith(f"{node.place}.") for name in grant.selected
+    )
 
 
 def auth_server_keys_exists(path: pathlib.Path):

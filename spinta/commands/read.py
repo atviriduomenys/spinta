@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import overload
 
+from authlib.oauth2.rfc6750.errors import InsufficientScopeError
 from starlette.requests import Request
 from starlette.responses import FileResponse, RedirectResponse, Response
 
 from spinta import commands
 from spinta.accesslog import AccessLog, log_response
-from spinta.auth import CUSTOM_SCOPES
+from spinta.auth import custom_scope_grant, custom_scope_selects_whole
 from spinta.backends.components import Backend
 from spinta.backends.helpers import get_select_prop_names, get_select_tree
 from spinta.backends.nobackend.components import NoBackend
@@ -306,6 +307,9 @@ async def getone(
     params: UrlParams,
 ) -> Response:
     if params.prop:
+        if not custom_scope_selects_whole(context, params.prop):
+            # The scope gives only some of the nested properties, and the subresource would return all of them.
+            raise InsufficientScopeError(description=f"The scope does not give all of {params.prop.place!r}")
         # A property of an object outside the scope is not served either.
         _check_custom_scope_row(context, params.model, params.model.backend, params)
     if params.prop and params.propref:
@@ -377,11 +381,12 @@ def _check_custom_scope_row(
     context: Context, model: Model, backend: Backend, params: UrlParams, data: dict | None = None
 ) -> None:
     """Under a custom scope the token grants, an object outside the scope's filter is not found."""
-    if not params.query or not context.has(CUSTOM_SCOPES) or model.model_type() not in context.get(CUSTOM_SCOPES):
+    # The scope's own filter, not the request's query: other request processing may move parts of the query.
+    if (grant := custom_scope_grant(context, model)) is None or not grant.filters:
         return
     if data is None:
         data = commands.getone(context, model, backend, id_=params.pk)
-    query = asttoexpr({"name": "and", "args": [*params.query, *_object_filters(model, data, params.pk)]})
+    query = asttoexpr({"name": "and", "args": [*grant.filters, *_object_filters(model, data, params.pk)]})
     rows = commands.getall(context, model, backend, query=query, default_expand=False)
     # The filters may match more than one object when the key is partial, so the id decides.
     if not any(row.get("_id") == params.pk for row in rows):
