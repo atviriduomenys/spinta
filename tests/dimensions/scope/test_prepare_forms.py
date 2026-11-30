@@ -13,6 +13,8 @@ from spinta.testing.client import TestClient, create_test_client
 from spinta.testing.data import listdata
 from spinta.testing.manifest import bootstrap_manifest
 from spinta.testing.tabular import create_tabular_manifest
+from spinta.testing.utils import error
+from spinta.urlparams import _array_items_as_property
 
 ARRAY = """
 d | r | b | m | property | type    | ref    | prepare      | access
@@ -61,8 +63,16 @@ def test_check_rejects_a_malformed_bracket_formula(
     assert not isinstance(result.exception, AttributeError)
 
 
-def test_check_accepts_base_model_properties(context: Context, rc: RawConfig, cli: SpintaCliRunner, tmp_path: Path):
-    # `name` is only on the base model: the specification says a model inherits every base field.
+def test_check_accepts_inherited_properties(context: Context, rc: RawConfig, cli: SpintaCliRunner, tmp_path: Path):
+    result = _check(context, rc, cli, tmp_path, BASE)
+
+    assert result.exit_code == 0, result.exception
+
+
+def test_check_asks_to_declare_a_base_model_property(
+    context: Context, rc: RawConfig, cli: SpintaCliRunner, tmp_path: Path
+):
+    # Queries read a base model's property only when the model declares it as `inherit`.
     result = _check(
         context,
         rc,
@@ -71,7 +81,23 @@ def test_check_accepts_base_model_properties(context: Context, rc: RawConfig, cl
         BASE.replace("  |   |   |   | name     | inherit |         |                  | protected\n", ""),
     )
 
-    assert result.exit_code == 0, result.exception
+    assert result.exit_code != 0
+    assert "inherit" in str(result.exception) and "name" in str(result.exception)
+
+
+def test_check_rejects_array_items_of_a_non_array(
+    context: Context, rc: RawConfig, cli: SpintaCliRunner, tmp_path: Path
+):
+    result = _check(context, rc, cli, tmp_path, ARRAY.replace("tags[] = 'x'", "name[] = 'x'"))
+
+    assert result.exit_code != 0
+    assert "name" in str(result.exception) and "array" in str(result.exception)
+
+
+def test_malformed_filter_is_left_as_it_is():
+    expr = {"name": "filter", "args": [{"name": "bind", "args": ["tags"]}]}
+
+    assert _array_items_as_property(expr) == expr
 
 
 @pytest.fixture
@@ -127,3 +153,99 @@ def test_inherited_property_can_be_filtered(app):
 
     assert resp.status_code == 200, resp.text
     assert listdata(resp, "code") == ["rix"]
+
+
+def test_url_filter_on_array_items(app):
+    client = app(ARRAY)
+    client.authmodel("example/arrays/City", ["insert", "getall", "search"])
+    for name, tags in (("Vilnius", ["x", "y"]), ("Riga", ["y"])):
+        assert client.post("/example/arrays/City", json={"name": name, "tags": tags}).status_code == 201
+
+    resp = client.get('/example/arrays/City?tags[]="x"')
+
+    assert resp.status_code == 200, resp.text
+    assert listdata(resp, "name") == ["Vilnius"]
+
+
+INHERITED = """
+d | r | b | m | property   | type    | ref     | prepare      | access
+example/inherited          |         |         |              |
+  |   |   | Country        |         |         |              |
+  |   |   |   | code       | string  |         |              | protected
+  |   |   | Place          |         |         |              |
+  |   |   |   | name       | string  |         |              | protected
+  |   |   |   | population | integer |         |              | protected
+  |   |   |   | country    | ref     | Country |              | protected
+  |   |   |   | tags[]     | string  |         |              | protected
+  |   | Place              |         |         |              |
+  |   |   | City           |         |         |              |
+                           | scope   | tagged  | tags[] = 'x' |
+  |   |   |   | name       | inherit |         |              | protected
+  |   |   |   | population | inherit |         |              | protected
+  |   |   |   | country    | inherit |         |              | protected
+  |   |   |   | tags       | inherit |         |              | protected
+  |   |   |   | code       | string  |         |              | protected
+"""
+
+
+@pytest.fixture
+def inherited(app) -> tuple[TestClient, dict[str, str]]:
+    client = app(INHERITED)
+    for model in ("Country", "Place", "City"):
+        client.authmodel(f"example/inherited/{model}", ["insert", "getall", "search"])
+    client.authorize(["uapi:/:set_meta_fields"])
+    countries = {
+        code: client.post("/example/inherited/Country", json={"code": code}).json()["_id"] for code in ("lt", "lv")
+    }
+    for name, population, code, tags in (("Vilnius", 590000, "lt", ["z", "x"]), ("Riga", 600000, "lv", ["y"])):
+        place = client.post(
+            "/example/inherited/Place",
+            json={"name": name, "population": population, "country": {"_id": countries[code]}, "tags": tags},
+        )
+        assert place.status_code == 201, place.text
+        city = client.post("/example/inherited/City", json={"_id": place.json()["_id"], "code": name[:3].lower()})
+        assert city.status_code == 201, city.text
+    return client, countries
+
+
+@pytest.mark.parametrize(
+    "query, code", [('population="abc"', "InvalidValue"), ('name.startswith("")', "EmptyStringSearch")]
+)
+def test_inherited_property_values_are_checked_like_the_base_ones(inherited, query: str, code: str):
+    client, _ = inherited
+
+    resp = client.get(f"/example/inherited/City?{query}")
+
+    assert resp.status_code == 400, resp.text
+    assert error(resp) == code
+
+
+@pytest.mark.parametrize("query, codes", [("name!=null", ["rig", "vil"]), ("name=null", [])])
+def test_inherited_property_compared_with_null(inherited, query: str, codes: list[str]):
+    client, _ = inherited
+
+    # Only `code` is read: reading an inherited reference (`country`) is a separate, older problem.
+    resp = client.get(f"/example/inherited/City?{query}&select(code)")
+
+    assert resp.status_code == 200, resp.text
+    assert sorted(listdata(resp, "code")) == codes
+
+
+@pytest.mark.parametrize("model", ["Place", "City"])
+def test_inherited_reference_is_compared_like_the_base_one(inherited, model: str):
+    client, countries = inherited
+
+    resp = client.get(f'/example/inherited/{model}?country="{countries["lt"]}"&select(name)')
+
+    # A reference is not compared with a plain id, on the base model or through `inherit`.
+    assert resp.status_code == 400, resp.text
+    assert error(resp) == "InvalidValue"
+
+
+def test_scope_filters_inherited_array_items(inherited):
+    client, _ = inherited
+
+    resp = client.get("/example/inherited/City/@tagged?select(code)")
+
+    assert resp.status_code == 200, resp.text
+    assert listdata(resp, "code") == ["vil"]

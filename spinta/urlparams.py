@@ -90,6 +90,8 @@ def parse_url_query(query):
 def prepare_urlparams(context: Context, params: UrlParams, request: Request):
     _prepare_urlparams_from_path(params)
     _resolve_path(context, params)
+    if params.query:
+        params.query = _array_items_as_property(params.query)
     _apply_custom_scope(params)
 
     params.format = get_response_type(context, request, params)
@@ -394,8 +396,9 @@ def _array_items_as_property(expr: Any) -> Any:
         return [_array_items_as_property(arg) for arg in expr]
     if not isinstance(expr, dict):
         return expr
-    if expr.get("name") == "filter" and expr.get("args", [None, None])[1] == []:
-        return _array_items_as_property(expr["args"][0])
+    args = expr.get("args", [])
+    if expr.get("name") == "filter" and len(args) == 2 and args[1] == []:
+        return _array_items_as_property(args[0])
     return {**expr, "args": _array_items_as_property(expr.get("args", []))}
 
 

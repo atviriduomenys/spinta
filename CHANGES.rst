@@ -19,13 +19,17 @@ Bug fixes:
 
 - A formula with empty brackets, ``tags[] = 'x'``, no longer fails with
   ``AttributeError: 'Visitor' object has no attribute 'trailer_comp'``.
-  ``tags[]`` means all items of the array ``tags``, and a scope's ``prepare``
-  can use it to filter rows (`#2112`_).
+  ``tags[]`` means all items of the array ``tags``. A scope's ``prepare`` can
+  use it to filter rows, and so can a URL query (``?tags[]="x"``). ``x[]`` on
+  a property that is not an array is rejected (`#2112`_).
 
-- A scope's ``prepare`` can use properties of the model's base model, as a
-  model inherits every field of its base, so ``spinta check`` no longer fails
-  with ``PropertyNotFound`` for them. PostgreSQL can now filter on ``inherit``
-  properties, also in URL queries (`#2112`_).
+- A scope's ``prepare`` can use a base model's property that the model
+  declares as ``inherit``. When the model does not declare it, ``spinta check``
+  asks to add it, because queries read a base model's property only through
+  such a declaration. PostgreSQL can now filter on ``inherit`` properties, also
+  in URL queries, checking values like the base property does: an invalid
+  value such as ``?population="abc"`` is refused, and ``null`` comparisons and
+  array items work (`#2112`_).
 
 .. _#1469: https://github.com/atviriduomenys/spinta/issues/1469
 .. _#2099: https://github.com/atviriduomenys/spinta/issues/2099
