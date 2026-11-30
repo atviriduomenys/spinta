@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Iterable, Iterator
 from copy import copy
 from typing import Any
+from urllib.parse import quote
 
 import pprintpp
 import requests
@@ -287,13 +288,15 @@ def _push_rows(
     rows: Iterator[PushRow],
     stop_on_error: bool = False,
     error_counter: ErrorCounter = None,
-) -> None:
+) -> bool:
+    completed = True
     while True:
         try:
             next(rows)
         except StopIteration:
-            break
+            return completed
         except Exception:
+            completed = False
             if error_counter:
                 error_counter.increase()
 
@@ -301,7 +304,7 @@ def _push_rows(
                 raise
             cli_push.log.exception("Error while reading data.")
         if error_counter and error_counter.has_reached_max():
-            break
+            return False
 
 
 def send_request(
@@ -341,6 +344,19 @@ def send_request(
     return resp
 
 
+def report_model_updates(
+    client: requests.Session, server: str, model_names: Iterable[str], timeout: tuple[float, float]
+) -> None:
+    for model_name in model_names:
+        path = quote(model_name, safe="/")
+        url = f"{server.rstrip('/')}/{path}/:info/last_updated"
+        result = request(client, url, "POST", timeout=timeout, allow_empty_response=True)
+        if not result.ok:
+            cli_push.log.warning(
+                "Could not report the update for %s.\n%s", model_name, format_request_error(result, url, timeout)
+            )
+
+
 def push(
     context: Context,
     client: requests.Session,
@@ -356,7 +372,7 @@ def push(
     dry_run: bool = False,  # do not send or write anything
     stop_on_error: bool = False,  # raise error immediately
     error_counter: ErrorCounter = None,
-) -> None:
+) -> bool:
     if stop_time:
         rows = _add_stop_time(rows, stop_time)
 
@@ -374,7 +390,7 @@ def push(
     if state and not dry_run:
         rows = save_push_state(context, rows, state.metadata)
 
-    _push_rows(rows, stop_on_error, error_counter)
+    return _push_rows(rows, stop_on_error, error_counter)
 
 
 def _add_stop_time(

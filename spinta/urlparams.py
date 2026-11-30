@@ -262,6 +262,9 @@ def _prepare_urlparams_from_path(params: UrlParams):
             params.action = Action.WIPE
         elif name == "check":
             params.action = Action.CHECK
+        elif name == "info":
+            params.action = Action.INFO
+            params.info_field = args[0] if args else None
         elif name == "page":
             params.page = ParamsPage()
             is_sort_attr = False

@@ -56,6 +56,33 @@ You can open data following these simple steps:
    For this command to work, you need to add client credentials to
    `~/.config/spinta/credentials.cfg` file.
 
+   **Report update attempts from your own publishing client**
+
+   `spinta push` sends the notification automatically at the end of a completed
+   push for each model with no remaining errors, including models with no
+   changed records.
+
+   If you publish through your own script or application, send a
+   `POST /<model-path>/:info/last_updated` request after completing a model
+   update without errors. Send one request for each such model, including models
+   with no changed records. This lets the data catalog track update attempts
+   even when the model's changelog has no new entries.
+
+   Use a bearer token with write permission for the target model. Use the
+   model's full API path and send an empty request body.
+
+   .. code-block:: sh
+
+      curl --request POST \
+        --header "Authorization: Bearer ${ACCESS_TOKEN}" \
+        "https://data.example.com/datasets/gov/example/Country/:info/last_updated"
+
+   A successful request returns `200 OK` with an empty response body. Spinta
+   records the current UTC time for the model. The request updates only the
+   model's metadata. Continue to send changed records through the usual write
+   API. To read the recorded timestamp, send a `GET` request to the same URL
+   and check the `last_updated_at` field in the JSON response.
+
 Opening and publishing your data has never been so simple!
 
 

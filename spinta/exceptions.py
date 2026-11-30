@@ -624,6 +624,11 @@ class NotImplementedFeature(BaseError):
     template = "{feature} is not implemented yet."
 
 
+class ModelUpdateAttemptNotSupported(BaseError):
+    status_code = 501
+    template = "Recording model update attempts is not supported by this metadata backend."
+
+
 class ReferencedObjectNotFound(UserError):
     template = "Referenced object {id!r} not found."
 

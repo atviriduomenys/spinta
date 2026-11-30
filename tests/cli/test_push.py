@@ -321,6 +321,32 @@ def test_push_with_progress_bar(context, postgresql, rc, cli: SpintaCliRunner, r
     assert re.search(r"Count rows:\s*0%", result.stderr)
     assert re.search(r"PUSH:\s*0%.*0/3", result.stderr)
     assert re.search(r"PUSH:\s*100%.*3/3", result.stderr)
+    info_url = f"{remote.url}datasets/gov/example/Country/:info/last_updated"
+    posts = [call for call in responses.calls if call.request.method == "POST"]
+    assert posts[-2].request.url == remote.url
+    assert posts[-1].request.url == info_url
+    assert posts[-1].request.body in (None, b"")
+    assert posts[-1].request.headers["Authorization"].startswith("Bearer ")
+    assert posts[-1].response.status_code == 200
+
+    args = ["push", "-d", "datasets/gov/example", "-o", remote.url, "--credentials", remote.credsfile]
+    start = len(responses.calls)
+    cli.invoke(localrc, [*args, "--dry-run"])
+    assert all(call.request.url != info_url for call in list(responses.calls)[start:])
+
+    start = len(responses.calls)
+    cli.invoke(localrc, args)
+    posts = [call.request.url for call in list(responses.calls)[start:] if call.request.method == "POST"]
+    assert posts == [f"{remote.url}auth/token", info_url]
+
+    start = len(responses.calls)
+    cli.invoke(localrc, [*args, "--stop-row", "1"])
+    assert all(call.request.url != info_url for call in list(responses.calls)[start:])
+
+    start = len(responses.calls)
+    cli.invoke(localrc, [*args, "--stop-row", "100"])
+    posts = [call.request.url for call in list(responses.calls)[start:] if call.request.method == "POST"]
+    assert posts == [f"{remote.url}auth/token", info_url]
 
 
 def test_push_without_progress_bar(context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, geodb, request):
@@ -373,8 +399,12 @@ def test_push_error_exit_code(context, postgresql, rc, cli: SpintaCliRunner, res
     datasets/gov/example    |         |         |              |
       | data                | sql     |         |              |
       |   |                 |         |         |              |
-      |   |   | Country     |         | code    | salis        |
+      |   |   | Country     |         | id      | salis        |
+      |   |   |   | id      | integer |         | id           | open
       |   |   |   | code    | string unique|         | kodas        | open
+      |   |   |   | name    | string  |         | pavadinimas  | open
+      |   |   | Region      |         | id      | salis        |
+      |   |   |   | id      | integer |         | id           | open
       |   |   |   | name    | string  |         | pavadinimas  | open
     """),
     )
@@ -398,10 +428,15 @@ def test_push_error_exit_code(context, postgresql, rc, cli: SpintaCliRunner, res
             remote.url,
             "--credentials",
             remote.credsfile,
+            "--chunk-size",
+            "1b",
         ],
         fail=False,
     )
     assert result.exit_code == 1
+    info_posts = [call for call in responses.calls if call.request.url.endswith("/:info/last_updated")]
+    assert [call.request.url for call in info_posts] == [f"{remote.url}datasets/gov/example/Region/:info/last_updated"]
+    assert info_posts[0].response.status_code == 200
 
 
 def test_push_error_exit_code_with_bad_resource(

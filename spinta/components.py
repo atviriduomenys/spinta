@@ -967,6 +967,8 @@ class UrlParams:
     accept_langs: list[str] | None = None
     content_langs: list[str] | None = None
 
+    info_field: str | None = None
+
     def changed_parsetree(self, change):
         ptree = {x["name"]: x["args"] for x in (self.parsetree or [])}
         ptree.update(change)
