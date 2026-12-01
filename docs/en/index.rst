@@ -56,22 +56,18 @@ You can open data following these simple steps:
    For this command to work, you need to add client credentials to
    `~/.config/spinta/credentials.cfg` file.
 
-   **Report update attempts from your own publishing client**
-
-   `spinta push` sends the notification automatically at the end of a completed
-   push for each model with no remaining errors, including models with no
-   changed records.
-
    If you publish through your own script or application, send a
    `POST /<model-path>/:info/last_updated` request after completing a model
    update without errors. Send one request for each such model, including models
    with no changed records. This lets the data catalog track update attempts
    even when the model's changelog has no new entries.
 
-   Use a bearer token with write permission for the target model. Use the
-   model's full API path and send an empty request body.
+   If you use `spinta push`, it sends these requests automatically at the end of
+   a completed push. If a request fails, Spinta logs a warning for that model
+   and continues reporting the remaining models.
 
-   .. code-block:: sh
+   Use a bearer token with write permission for the target model. Send an empty
+   request body to the model's full API path, for example::
 
       curl --request POST \
         --header "Authorization: Bearer ${ACCESS_TOKEN}" \
