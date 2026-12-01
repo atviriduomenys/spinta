@@ -125,12 +125,11 @@ class _Pool:
             return None
         # The manifest a kept element comes from goes with it, even when the main document has a manifest of the same
         # path: the columns of the included file are the columns of the document, so a given cell of the element is
-        # allowed by them (4.3). Merging joins the two manifests.
-        sources = {
-            element["parent"]["path"]
-            for _, element in picked
-            if element["parent"] is not None and element["parent"]["type"] == MANIFEST_TYPE
-        }
+        # allowed by them (4.3). Merging joins the two manifests. The manifest is the one at the top of the element's
+        # parents, which is not always its direct parent: a prefix of a dataset that the main document has is kept
+        # without its dataset, and its manifest is still the included file.
+        sources = {self._ancestor(key, d, MANIFEST_TYPE) for key, _ in picked}
+        sources.discard(None)
         picked += [
             (key, element)
             for key, element in self.elements[d].items()
@@ -292,16 +291,19 @@ class _Pool:
         return _model_path(dataset, name)
 
     def _uri(self, key: Key, d: int, given: dict[str, str]) -> None:
-        """A prefix named in a CURIE is kept, looked up in the dataset of the element, then in the manifest."""
-        uri = given.get("uri")
-        if not uri:
-            return
-        prefix, sep, local = uri.partition(":")
-        if not sep or local.startswith("//"):
-            return  # an IRI, not a CURIE (`expand_uri`)
+        """A prefix named in a CURIE of a `uri` or an `eli` is kept, looked up in the dataset of the element, then in
+        the manifest. The same lookup checks the prefix (`spinta.dimensions.prefix.checks`), so the copy keeps the
+        prefixes that its output needs to be valid."""
         dataset = self._ancestor(key, d, "dataset")
-        candidates = [("prefix", f"{dataset}/{prefix}")] if dataset else []
-        self._first([*candidates, ("prefix", prefix)], d)
+        for attr in ("uri", "eli"):
+            value = given.get(attr)
+            if not value:
+                continue
+            prefix, sep, local = value.partition(":")
+            if not sep or local.startswith("//"):
+                continue  # an IRI, not a CURIE (`expand_uri`)
+            candidates = [("prefix", f"{dataset}/{prefix}")] if dataset else []
+            self._first([*candidates, ("prefix", prefix)], d)
 
     # Parents
 

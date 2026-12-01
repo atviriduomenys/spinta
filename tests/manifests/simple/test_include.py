@@ -223,6 +223,54 @@ main,,,,,,,
     assert result["prefix"]["locn/dct"]["index"] is None
 
 
+def test_eli_prefix_of_a_kept_element_is_kept(spinta):
+    include = _doc(
+        spinta,
+        """\
+dataset,resource,base,model,property,type,ref,uri
+addresses,,,,,,,
+,,,,,prefix,ar,http://example.org/ar/
+""",
+    )
+    doc = """\
+dataset,resource,base,model,property,type,ref,eli
+addresses,,,,,,,
+,,,AdminUnit,,,id,"ar:14.1, ar:14.2"
+,,,,id,integer,,
+"""
+
+    result = spinta.copy(doc.encode("utf-8"), "csv", include=[include])
+
+    assert "addresses/ar" in _keys(result, "prefix")
+    assert result["prefix"]["addresses/ar"]["index"] is None
+    assert _codes(spinta, result, "UndeclaredEliPrefix") == []
+
+
+def test_included_manifest_is_kept_when_its_dataset_is_in_the_main_document(spinta, tmp_path):
+    # The prefix is kept without its dataset, which the main document has. Its columns are those of the included
+    # file, so that file is kept with them (4.3), and the copy has the `uri` column of the prefix.
+    main = tmp_path / "manifest.csv"
+    main.write_text(
+        "dataset,resource,base,model,property,type,ref,eli\n"
+        "addresses,,,,,,,\n"
+        ',,,AdminUnit,,,id,"ar:14.1"\n'
+        ",,,,id,integer,,\n",
+        encoding="utf-8",
+    )
+    include = tmp_path / "kdsa.csv"
+    include.write_text(
+        "dataset,resource,base,model,property,type,ref,uri\naddresses,,,,,,,\n,,,,,prefix,ar,http://example.org/ar/\n",
+        encoding="utf-8",
+    )
+
+    result = spinta.copy(str(main), "csv", include=[spinta.copy(str(include), "csv")])
+
+    assert "addresses/ar" in _keys(result, "prefix")
+    assert len(result["manifest"]) == 2
+    assert {"eli", "uri"} <= {column for m in result["manifest"].values() for column in m["columns"]}
+    assert _codes(spinta, result, "UndeclaredEliPrefix") == []
+
+
 def test_enum_of_a_kept_property_is_kept_with_all_its_items(spinta):
     include = _doc(
         spinta,
