@@ -4,6 +4,14 @@ Changes
 2.3.0 (unreleased)
 =====================
 
+New features:
+
+- The ``:info/last_updated`` endpoint reports the last successful update
+  attempt for a model, including attempts with no changed records. Custom
+  publishers can record an attempt with ``POST``. After a completed push,
+  ``spinta push`` reports each model with no remaining errors. ``GET`` supports
+  models, datasets, and namespaces (`#2113`_).
+
 Bug fixes:
 
 - ``spinta copy`` from XSD no longer fails with "model already defined" when
@@ -19,6 +27,7 @@ Bug fixes:
 
 .. _#1469: https://github.com/atviriduomenys/spinta/issues/1469
 .. _#2099: https://github.com/atviriduomenys/spinta/issues/2099
+.. _#2113: https://github.com/atviriduomenys/spinta/issues/2113
 
 2.2.0 (2026-11-22)
 =====================

@@ -3,12 +3,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from spinta import commands
-from spinta.auth import authorized
+from spinta.auth import authorized, get_default_auth_client_id
 from spinta.backends.helpers import validate_and_return_transaction
-from spinta.components import Context, Model, Namespace, UrlParams
-from spinta.core.enums import Action
+from spinta.components import Config, Context, Model, Namespace, UrlParams
+from spinta.core.constants import MODEL_INFO_NAME, SYSTEM_MODEL_NAMES
+from spinta.core.enums import Access, Action
 from spinta.core.ufuncs import Expr, bind
-from spinta.exceptions import ModelNotFound
+from spinta.exceptions import InvalidExtraScopes, ModelNotFound, NoScopesForNamespaces
 from spinta.manifests.components import Manifest
 from spinta.utils.json import fix_data_for_json
 
@@ -22,35 +23,51 @@ async def info_api_get(context: Context, request: Request, params: UrlParams, ma
         raise ModelNotFound(model=node.name)
 
     if isinstance(node, Model):
+        if not _can_read_info(context, node):
+            raise ModelNotFound(model=node.name)
         timestamps = _read_update_times(context, manifest, [node.name])
         return JSONResponse({"last_updated_at": timestamps.get(node.name)})
 
     if not isinstance(node, Namespace):
         raise ModelNotFound(model=node.name)
 
+    config: Config = context.get("config")
+    if config.root and node.is_root():
+        node = commands.get_namespace(context, manifest, config.root)
+
     if commands.has_dataset(context, manifest, node.name):
-        model_names = sorted(commands.get_dataset_models(context, manifest, node.name))
+        models = commands.get_dataset_models(context, manifest, node.name).values()
     else:
-        model_names = sorted(
-            model.name
+        models = (
+            model
             for model in commands.get_models(context, manifest).values()
-            if not model.name.startswith("_")
-            and (
-                model.ns.name == node.name
-                or params.all
-                and any(parent.name == node.name for parent in model.ns.parents())
-            )
+            if model.ns.name == node.name
+            or params.all
+            and any(parent.name == node.name for parent in model.ns.parents())
         )
 
+    model_names = sorted(
+        model.name for model in models if not model.name.startswith("_") and _can_read_info(context, model)
+    )
     timestamps = _read_update_times(context, manifest, model_names)
     data = [{"model": name, "last_updated_at": timestamps.get(name)} for name in model_names]
     return JSONResponse({"_data": data})
 
 
+def _can_read_info(context: Context, model: Model) -> bool:
+    if model.name in SYSTEM_MODEL_NAMES:
+        return False
+
+    try:
+        return authorized(context, model, Action.GETALL)
+    except (InvalidExtraScopes, NoScopesForNamespaces):
+        return False
+
+
 def _read_update_times(context: Context, manifest: Manifest, model_names: list[str]) -> dict[str, str | None]:
     if not model_names:
         return {}
-    model_info = commands.get_model(context, manifest, "_model_info")
+    model_info = commands.get_model(context, manifest, MODEL_INFO_NAME)
     backend = model_info.backend
     context.attach("transaction", validate_and_return_transaction, context, backend)
     query = Expr("or", *(Expr("eq", bind("model"), name) for name in model_names))
@@ -73,6 +90,6 @@ async def info_api_post(context: Context, request: Request, params: UrlParams, m
         throw=True,
     )
 
-    model_info = commands.get_model(context, manifest, "_model_info")
+    model_info = commands.get_model(context, manifest, MODEL_INFO_NAME)
     commands.record_model_update_attempt(context, model_info.backend, model_info, model.name)
     return Response(status_code=200)

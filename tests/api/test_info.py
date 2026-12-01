@@ -4,6 +4,7 @@ import pytest
 import sqlalchemy as sa
 
 from spinta import commands
+from spinta.core.enums import Access
 from spinta.testing.client import create_test_client
 from spinta.testing.data import send
 from spinta.testing.manifest import bootstrap_manifest
@@ -143,22 +144,22 @@ def info_read_app(rc, postgresql, tmp_path, request):
     context = bootstrap_manifest(
         rc,
         """
-    d | r | b | m                      | property | type
-      |   |   | api/info/Direct        |          |
-      |   |   |                        | name     | string
-      |   |   | api/info_other/Outside |          |
-      |   |   |                        | name     | string
-    api/info/read                      |          |
-      |   |   | Target                 |          |
-      |   |   |                        | name     | string
-      |   |   | TargetExtra            |          |
-      |   |   |                        | name     | string
-      |   |   | Unreported             |          |
-      |   |   |                        | name     | string
-    api/info/read/nested               |          |
-      |   |   | Child                  |          |
-      |   |   |                        | name     | string
-    api/info/empty                     |          |
+    d | r | b | m                      | property | type   | access
+      |   |   | api/info/Direct        |          |        | open
+      |   |   |                        | name     | string |
+      |   |   | api/info_other/Outside |          |        | open
+      |   |   |                        | name     | string |
+    api/info/read                      |          |        | open
+      |   |   | Target                 |          |        | open
+      |   |   |                        | name     | string |
+      |   |   | TargetExtra            |          |        | protected
+      |   |   |                        | name     | string |
+      |   |   | Unreported             |          |        | open
+      |   |   |                        | name     | string |
+    api/info/read/nested               |          |        | open
+      |   |   | Child                  |          |        | open
+      |   |   |                        | name     | string |
+    api/info/empty                     |          |        | open
     """,
         backend=postgresql,
         tmp_path=tmp_path,
@@ -201,6 +202,64 @@ def test_get_model_info_looks_up_the_exact_model(info_read_app):
     assert app.get(f"{path}/unknown").status_code == 404
 
 
+def test_info_reads_require_read_scope_for_protected_models(info_read_app, monkeypatch):
+    app = info_read_app
+    monkeypatch.setattr(app.context.get("config"), "access", Access.protected)
+    target = "api/info/read/Target"
+    restricted = f"{target}Extra"
+    timestamp = _record_update(app, restricted)
+    assert app.get(f"/{target}/:info").status_code == 404
+
+    app.authorize([f"uapi:/{restricted}/:create"], strict_set=True)
+    assert app.get(f"/{restricted}/:info").status_code == 404
+    assert app.head(f"/{restricted}/:info").status_code == 404
+    assert app.head(f"/{target}/:info").status_code == 200
+    for path in ("/api/info/read/:info", "/api/info/:all/:info"):
+        response = app.get(path)
+        assert response.status_code == 200
+        models = {row["model"] for row in response.json()["_data"]}
+        assert target in models
+        assert restricted not in models
+
+    app.authorize([f"uapi:/{restricted}/:getall"], strict_set=True)
+    assert app.get(f"/{restricted}/:info").json() == {"last_updated_at": timestamp}
+    assert {"model": restricted, "last_updated_at": timestamp} in app.get("/api/info/read/:info").json()["_data"]
+
+
+def test_info_reads_follow_model_visibility(info_read_app):
+    app = info_read_app
+    target = "api/info/read/Target"
+    restricted = f"{target}Extra"
+    timestamp = _record_update(app, target)
+    _record_update(app, restricted)
+
+    assert app.get(f"/{restricted}/:info").status_code == 404
+    assert app.get(f"/{target}/:info").json() == {"last_updated_at": timestamp}
+    for path in ("/api/info/read/:info", "/api/info/:all/:info"):
+        response = app.get(path)
+        assert response.status_code == 200
+        by_model = {row["model"]: row["last_updated_at"] for row in response.json()["_data"]}
+        assert by_model[target] == timestamp
+        assert restricted not in by_model
+
+
+def test_info_rejects_metadata_model(info_read_app):
+    app = info_read_app
+    app.authorize(["uapi:/:getall"], strict_set=True)
+    assert app.get("/_model_info/:info").status_code == 404
+
+
+def test_root_info_uses_configured_namespace(info_read_app, monkeypatch):
+    app = info_read_app
+    monkeypatch.setattr(app.context.get("config"), "root", "api/info/read")
+    response = app.get("/:all/:info")
+    assert response.status_code == 200
+    assert [row["model"] for row in response.json()["_data"]] == [
+        "api/info/read/Target",
+        "api/info/read/Unreported",
+    ]
+
+
 def test_get_dataset_info_lists_members_without_nested_datasets(info_read_app):
     app = info_read_app
     target = "api/info/read/Target"
@@ -210,7 +269,6 @@ def test_get_dataset_info_lists_members_without_nested_datasets(info_read_app):
     expected = {
         "_data": [
             {"model": target, "last_updated_at": timestamp},
-            {"model": f"{target}Extra", "last_updated_at": None},
             {"model": "api/info/read/Unreported", "last_updated_at": None},
         ]
     }
@@ -239,7 +297,6 @@ def test_get_namespace_info_requires_all_to_include_descendants(info_read_app):
         "_data": [
             {"model": model, "last_updated_at": model_timestamp},
             {"model": "api/info/read/Target", "last_updated_at": None},
-            {"model": "api/info/read/TargetExtra", "last_updated_at": None},
             {"model": "api/info/read/Unreported", "last_updated_at": None},
             {"model": child, "last_updated_at": child_timestamp},
         ]

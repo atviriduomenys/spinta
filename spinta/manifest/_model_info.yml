@@ -2,7 +2,6 @@ type: model
 name: _model_info
 id: 2aac6abb-4124-49ea-82fd-e990db2c4fb2
 version: 855e4df9-5076-48ab-9a3d-0ebb7ae33b80
-access: open
 unique:
   - [ model ]
 properties:
@@ -10,3 +9,34 @@ properties:
     type: string
   last_updated_at:
     type: datetime
+---
+id: 855e4df9-5076-48ab-9a3d-0ebb7ae33b80
+date: 2026-12-01 00:00:00+00:00
+parents: [ ]
+changes:
+  - op: replace
+    path: ''
+    value:
+      type: model
+      name: _model_info
+      unique:
+        - [ model ]
+      properties:
+        model:
+          type: string
+        last_updated_at:
+          type: datetime
+migrate:
+  - type: schema
+    upgrade: |-
+      create_table(
+          '_model_info',
+          column('_id', pk()),
+          column('_revision', string()),
+          column('_txn', uuid()),
+          column('_created', datetime()),
+          column('_updated', datetime()),
+          column('model', string(), unique: true),
+          column('last_updated_at', datetime())
+      )
+    downgrade: drop_table('_model_info')

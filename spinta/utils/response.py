@@ -27,6 +27,7 @@ from spinta.backends.helpers import validate_and_return_begin, validate_and_retu
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.message import cli_message
 from spinta.components import Context, Model, Node, Store, UrlParams
+from spinta.core.constants import SYSTEM_MODEL_NAMES
 from spinta.core.enums import Action
 from spinta.exceptions import BaseError, NoBackendConfigured, error_response
 from spinta.formats.components import Format
@@ -461,7 +462,7 @@ def get_request_with_retries(
 
 
 def _extract_latest_change(context: Context, model: Model, target_id: str = None) -> dict | None:
-    if not model.backend:
+    if model.name in SYSTEM_MODEL_NAMES or not model.backend:
         return None
 
     try:
