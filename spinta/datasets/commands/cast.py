@@ -74,6 +74,12 @@ def _cast_keymap_ref_id(
     values: dict,
     ref_filters_disabled: bool,
 ):
+    # Models without a resource have no backend (`NoBackend`), their rows are
+    # never read from a source and their keymap is not used. So there is no
+    # keymap value to look up, and no `_id` is given for such refs.
+    if isinstance(ref_model.backend, NoBackend):
+        return None
+
     if keymap.contains(keymap_name, encoding_values):
         return keymap.encode(keymap_name, encoding_values)
 
