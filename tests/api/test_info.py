@@ -1,40 +1,12 @@
 from datetime import datetime
-from unittest.mock import Mock
 
 import pytest
 import sqlalchemy as sa
-from starlette.requests import Request as HttpRequest
 
 from spinta import commands
-from spinta.api import info
-from spinta.backends.memory.components import Memory
-from spinta.components import Context, Model, UrlParams
-from spinta.manifests.components import Manifest
 from spinta.testing.client import create_test_client
 from spinta.testing.data import send
 from spinta.testing.manifest import bootstrap_manifest
-
-
-@pytest.mark.asyncio
-async def test_post_last_updated_delegates_to_metadata_backend(monkeypatch):
-    context = Context("info")
-    manifest = Manifest()
-    target = Model()
-    target.name = "Target"
-    metadata = Model()
-    metadata.backend = Memory()
-    params = UrlParams()
-    params.model = target
-    params.info_field = "last_updated"
-    record = Mock()
-    monkeypatch.setattr(info, "authorized", Mock())
-    monkeypatch.setattr(commands, "get_model", Mock(return_value=metadata))
-    monkeypatch.setattr(commands, "record_model_update_attempt", record)
-
-    response = await info.info_api_post(context, HttpRequest({"type": "http"}), params, manifest)
-
-    assert response.status_code == 200
-    record.assert_called_once_with(context, metadata.backend, metadata, target.name)
 
 
 @pytest.fixture

@@ -349,6 +349,66 @@ def test_push_with_progress_bar(context, postgresql, rc, cli: SpintaCliRunner, r
     assert posts == [f"{remote.url}auth/token", info_url]
 
 
+@pytest.mark.parametrize(
+    ("failure", "warning_detail"),
+    [
+        ({"status": 503, "json": {"error": "Service unavailable"}}, "status=503"),
+        ({"body": ConnectTimeout()}, "Connect timeout occurred"),
+    ],
+)
+def test_push_warns_when_model_update_report_fails(
+    context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, geodb, request, caplog, failure, warning_detail
+):
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable("""
+    d | r | b | m | property | type    | ref | source   | access
+    datasets/gov/push_info   |         |     |             |
+      | data                 | sql     |     |             |
+      |   |                  |         |     |             |
+      |   |   | Country      |         | id  | salis       |
+      |   |   |   | id       | integer |     | id          | open
+      |   |   |   | name     | string  |     | pavadinimas | open
+      |   |   | Region       |         | id  | salis       |
+      |   |   |   | id       | integer |     | id          | open
+      |   |   |   | name     | string  |     | pavadinimas | open
+    """),
+    )
+    country_info = "https://example.com/datasets/gov/push_info/Country/:info/last_updated"
+    region_info = "https://example.com/datasets/gov/push_info/Region/:info/last_updated"
+    responses.add(responses.POST, country_info, **failure)
+
+    localrc = create_rc(rc, tmp_path, geodb)
+    remote = configure_remote_server(cli, localrc, rc, tmp_path, responses)
+    request.addfinalizer(remote.app.context.wipe_all)
+
+    with caplog.at_level(logging.WARNING):
+        result = cli.invoke(
+            localrc,
+            [
+                "push",
+                "-d",
+                "datasets/gov/push_info",
+                "-o",
+                remote.url,
+                "--credentials",
+                remote.credsfile,
+                "--stop-on-error",
+            ],
+        )
+
+    assert result.exit_code == 0
+    info_posts = [call for call in responses.calls if call.request.url.endswith("/:info/last_updated")]
+    assert [call.request.url for call in info_posts] == [country_info, region_info]
+    assert info_posts[1].response.status_code == 200
+    warnings = [record for record in caplog.records if "Could not report the update for" in record.message]
+    assert len(warnings) == 1
+    assert warnings[0].levelno == logging.WARNING
+    assert "datasets/gov/push_info/Country" in warnings[0].message
+    assert warning_detail in warnings[0].message
+
+
 def test_push_without_progress_bar(context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, geodb, request):
     create_tabular_manifest(
         context,
