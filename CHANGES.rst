@@ -15,6 +15,12 @@ New features:
   model and its properties, even for clients with matching scopes. The
   ``_model_info`` model uses this flag to protect update timestamps from
   direct access (`#2113`_).
+- New ``money`` data type. The currency code (ISO 4217, for example ``EUR``)
+  is given in ``property.ref`` and only the amount is stored, as an exact
+  ``NUMERIC`` value in PostgreSQL. Values can be given as ``123.45`` or
+  ``123.45 EUR``; a value in another currency is rejected. ``money`` without
+  a currency code (amount and currency stored together) is not supported yet
+  (`#40`_).
 
 Improvements:
 
@@ -28,6 +34,7 @@ Bug fixes:
 - ``spinta push`` skips detected deletions for models whose source read fails.
   A failed page fetch no longer marks unread rows for deletion on a later push.
 
+.. _#40: https://github.com/atviriduomenys/spinta/issues/40
 .. _#2113: https://github.com/atviriduomenys/spinta/issues/2113
 
 2.3.0 (2026-11-30)

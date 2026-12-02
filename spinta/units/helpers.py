@@ -1,6 +1,6 @@
 import re
 
-from spinta.types.datatype import DataType, Date, DateTime, Integer, Number, Time
+from spinta.types.datatype import DataType, Date, DateTime, Integer, Money, Number, Time
 from spinta.types.geometry.components import Geometry
 
 _time_unit_re = re.compile(r"^\d*[YMQWDHTSLUN]$")
@@ -152,7 +152,17 @@ def is_si_unit(unit: str) -> bool:
     return _si_unit_re.match(unit) is not None
 
 
+_currency_code_re = re.compile(r"^[A-Z]{3}$")
+
+
+def is_currency_code(unit: str) -> bool:
+    # ISO 4217 alphabetic code, for example EUR
+    return _currency_code_re.match(unit) is not None
+
+
 def is_unit(dtype: DataType, unit: str) -> bool:
+    if isinstance(dtype, Money):
+        return is_currency_code(unit)
     if isinstance(dtype, Date | DateTime | Time):
         return is_time_unit(unit)
     if isinstance(dtype, Integer | Number | Geometry):
