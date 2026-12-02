@@ -139,6 +139,7 @@ CONFIG = {
             "binary": "spinta.types.datatype:Binary",
             "integer": "spinta.types.datatype:Integer",
             "number": "spinta.types.datatype:Number",
+            "money": "spinta.types.datatype:Money",
             "boolean": "spinta.types.datatype:Boolean",
             "url": "spinta.types.datatype:URL",
             "uri": "spinta.types.datatype:URI",

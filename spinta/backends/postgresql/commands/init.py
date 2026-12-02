@@ -105,6 +105,7 @@ def prepare(context: Context, backend: PostgreSQL, dtype: DataType, **kwargs):
         "temporal": sa.DateTime,
         "integer": sa.Integer,
         "number": sa.Float,
+        "money": sa.Numeric,
         "boolean": sa.Boolean,
         "binary": sa.LargeBinary,
         "json": JSONB,
