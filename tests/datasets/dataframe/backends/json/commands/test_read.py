@@ -882,7 +882,7 @@ def test_json_read_from_different_resource_property_with_iterate_pages(rc: RawCo
                 <data>[{{"name": "Lietuva", "capital": "Vilnius"}}]</data>
             </country>
         </countries>
-    `   """
+        """
     )
     page2_file = tmp_path / "page2.xml"
     page2_file.write_text(
