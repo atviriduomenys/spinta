@@ -1302,3 +1302,12 @@ def point(env: PgQueryBuilder, x: Bind, y: Bind) -> Expr:
         env.call("select", x),
         env.call("select", y),
     )
+
+
+@ufunc.resolver(PgQueryBuilder, Bind, Bind)
+def money(env: PgQueryBuilder, amount: Bind, currency: Bind) -> Expr:
+    return Expr(
+        "money",
+        env.call("select", amount),
+        env.call("select", currency),
+    )

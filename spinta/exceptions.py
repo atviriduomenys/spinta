@@ -1295,3 +1295,16 @@ class Base32TypeOnlyAllowedOnIdOrRevision(BaseError):
 
 class ValuesForIdCantHaveSpecialSymbols(BaseError):
     template = "The value used for _id can not have special symbols. Found {value} value on {property} property. Change _id type to Base32 or remove the special symbol."
+
+
+class CurrencyNotGiven(UserError):
+    template = (
+        "Currency code (ISO 4217, for example EUR) must be given in `ref` column of {property!r} "
+        "property, or amount and currency must be given with `prepare: money(amount, currency)`."
+    )
+
+
+class InvalidCurrencyCode(UserError):
+    template = (
+        "{code!r} given in `ref` column of {property!r} property is not an ISO 4217 currency code (for example EUR)."
+    )

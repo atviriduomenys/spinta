@@ -4,6 +4,18 @@ Changes
 2.4.0 (unreleased)
 =====================
 
+New features:
+
+- New ``money`` data type. The currency code (ISO 4217, for example ``EUR``)
+  is given in ``property.ref`` and only the amount is stored, as an exact
+  ``NUMERIC`` value in PostgreSQL. Values can be given as ``123.45`` or
+  ``123.45 EUR``; a value in another currency is rejected. Without ``ref``,
+  the value is computed from two other properties with
+  ``prepare: money(amount, currency)`` and returned as ``123.45 EUR``
+  (`#40`_).
+
+.. _#40: https://github.com/atviriduomenys/spinta/issues/40
+
 2.3.0 (2026-11-30)
 =====================
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import re
 import uuid
 from datetime import date, datetime, time
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from spinta import commands, exceptions, spyna
@@ -156,6 +158,34 @@ class Integer(DataType):
 
 class Number(DataType):
     pass
+
+
+_money_re = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$")
+
+
+class Money(Number):
+    # Currency code (ISO 4217) is the property unit, given in `property.ref`,
+    # or comes with each value from `prepare: money(amount, currency)`.
+
+    def load(self, value: Any):
+        if value is None or value is NA:
+            return value
+        if isinstance(value, bool):
+            raise exceptions.InvalidValue(self, value=value)
+        if isinstance(value, int | Decimal):
+            return Decimal(value)
+        if isinstance(value, float):
+            # `str()` keeps the given digits, `Decimal(0.1)` would not
+            return Decimal(str(value))
+        if isinstance(value, str):
+            match = _money_re.match(value)
+            if match is None:
+                raise exceptions.InvalidValue(self, value=value)
+            amount, currency = match.groups()
+            if currency is not None and currency != self.prop.unit:
+                raise exceptions.InvalidValue(self, value=value)
+            return Decimal(amount)
+        raise exceptions.InvalidValue(self, value=value)
 
 
 class Boolean(DataType):
@@ -397,6 +427,16 @@ def load(context: Context, dtype: DataType, data: dict, manifest: Manifest) -> D
 @commands.link.register(Context, DataType)
 def link(context: Context, dtype: DataType) -> None:
     set_dtype_backend(dtype)
+
+
+@commands.link.register(Context, Money)
+def link(context: Context, dtype: Money) -> None:
+    set_dtype_backend(dtype)
+    if dtype.prop.unit is None and not dtype.prop.given.prepare:
+        # A `ref` that is not a currency code is left in `prop.given.enum`
+        if dtype.prop.given.enum:
+            raise exceptions.InvalidCurrencyCode(dtype, code=dtype.prop.given.enum, property=dtype.prop.name)
+        raise exceptions.CurrencyNotGiven(dtype, property=dtype.prop.name)
 
 
 @load.register(Context, UUID, dict, Manifest)
