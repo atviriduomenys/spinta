@@ -2,6 +2,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
+from fsspec import AbstractFileSystem
+from fsspec.implementations.memory import MemoryFileSystem
 from pytest import FixtureRequest
 
 from spinta import commands
@@ -10,11 +13,14 @@ from spinta.backends.memory.components import Memory
 from spinta.commands.write import dataitem_from_payload
 from spinta.components import Store
 from spinta.core.config import RawConfig
+from spinta.core.enums import Mode
 from spinta.exceptions import CurrencyNotGiven, InvalidCurrencyCode, InvalidValue
 from spinta.manifests.components import Manifest
-from spinta.testing.client import create_test_client
+from spinta.testing.client import create_client, create_test_client
 from spinta.testing.data import listdata
-from spinta.testing.manifest import bootstrap_manifest, load_manifest
+from spinta.testing.datasets import Sqlite
+from spinta.testing.manifest import bootstrap_manifest, load_manifest, prepare_manifest
+from spinta.testing.tabular import create_tabular_manifest
 from spinta.types.datatype import Money
 
 MANIFEST = """
@@ -102,7 +108,7 @@ def test_money_invalid_currency_code(tmp_path: Path, rc: RawConfig, ref: str):
 
 
 def test_money_without_currency_code(tmp_path: Path, rc: RawConfig):
-    # Amount and currency stored together (no `ref`) is not supported yet
+    # Without `ref` currency must come from `prepare: money(amount, currency)`
     with pytest.raises(CurrencyNotGiven):
         load_manifest(
             rc,
@@ -159,3 +165,143 @@ def test_money_postgresql(
 
     resp = app.get(f"/{model}?price>1&sort(price)")
     assert listdata(resp, "name", sort=False) == ["Duona", "Sviestas"]
+
+
+MANIFEST_PREPARE = """
+d | r | b | m | property | type   | ref | prepare
+datasets/gov/example     |        |     |
+                         |        |     |
+  |   |   | Product      |        |     |
+  |   |   |   | amount   | number |     |
+  |   |   |   | currency | string |     |
+  |   |   |   | price    | money  |     | money(amount, currency)
+"""
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_prepare_manifest(manifest_type: str, tmp_path: Path, rc: RawConfig):
+    manifest = load_manifest(rc, MANIFEST_PREPARE, manifest_type=manifest_type, tmp_path=tmp_path)
+    assert manifest == MANIFEST_PREPARE
+    prop = manifest.get_objects()["model"]["datasets/gov/example/Product"].properties["price"]
+    assert isinstance(prop.dtype, Money)
+    assert prop.unit is None
+
+
+@pytest.fixture
+def fs():
+    fs = MemoryFileSystem()
+    yield fs
+    MemoryFileSystem.store.clear()
+
+
+def test_money_prepare_csv(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,amount,currency\nDuona,1.99,EUR\nKava,5,USD\nArbata,100,EUR")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare                 | access
+    example                  |          |      |                       |                         |
+      | res                  | dask/csv |      | memory://products.csv |                         |
+      |   |   | Product      |          | name |                       |                         |
+      |   |   |   | name     | string   |      | name                  |                         | open
+      |   |   |   | amount   | number   |      | amount                |                         | private
+      |   |   |   | currency | string   |      | currency              |                         | private
+      |   |   |   | price    | money    |      |                       | money(amount, currency) | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        ("Kava", "5 USD"),
+        ("Arbata", "100 EUR"),
+    ]
+
+
+def test_money_prepare_sql(rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    dataset = "example/money"
+    create_tabular_manifest(
+        rc,
+        tmp_path / "manifest.csv",
+        f"""
+    d | r | b | m | property | type    | ref | source   | prepare                 | access
+    {dataset}                |         |     |          |                         |
+      | resource             | sql     | sql |          |                         |
+      |   |   | Product      |         | id  | product  |                         |
+      |   |   |   | id       | integer |     | id       |                         | open
+      |   |   |   | amount   | number  |     | amount   |                         | private
+      |   |   |   | currency | string  |     | currency |                         | private
+      |   |   |   | price    | money   |     |          | money(amount, currency) | open
+    """,
+    )
+    sqlite.init(
+        {
+            "product": [
+                sa.Column("id", sa.Integer),
+                sa.Column("amount", sa.Numeric(10, 2)),
+                sa.Column("currency", sa.String),
+            ],
+        }
+    )
+    sqlite.write(
+        "product",
+        [
+            {"id": 1, "amount": Decimal("1.99"), "currency": "EUR"},
+            {"id": 2, "amount": Decimal("5.00"), "currency": "USD"},
+            {"id": 3, "amount": None, "currency": "EUR"},
+        ],
+    )
+
+    app = create_client(rc, tmp_path, sqlite)
+    app.authmodel(dataset, ["getall"])
+
+    resp = app.get(f"/{dataset}/Product")
+    assert listdata(resp, "id", "price") == [
+        (1, "1.99 EUR"),
+        (2, "5.00 USD"),
+        (3, None),
+    ]
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_prepare_postgresql(
+    manifest_type: str,
+    tmp_path: Path,
+    rc: RawConfig,
+    postgresql: str,
+    request: FixtureRequest,
+):
+    context = bootstrap_manifest(
+        rc,
+        """
+    d | r | b | m | property          | type   | ref | prepare
+    backends/postgres/dtypes/money    |        |     |
+      |   |   | Order                 |        |     |
+      |   |   |   | name              | string |     |
+      |   |   |   | amount            | number |     |
+      |   |   |   | currency          | string |     |
+      |   |   |   | price             | money  |     | money(amount, currency)
+    """,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/Order"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "getall", "search"])
+
+    for name, amount, currency in [("Duona", 1.99, "EUR"), ("Kava", 5, "USD")]:
+        resp = app.post(f"/{model}", json={"name": name, "amount": amount, "currency": currency})
+        assert resp.status_code == 201, resp.json()
+
+    resp = app.get(f"/{model}?sort(name)")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        ("Kava", "5 USD"),
+    ]
