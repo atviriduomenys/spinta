@@ -1,0 +1,161 @@
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from pytest import FixtureRequest
+
+from spinta import commands
+from spinta.backends.helpers import validate_and_return_transaction
+from spinta.backends.memory.components import Memory
+from spinta.commands.write import dataitem_from_payload
+from spinta.components import Store
+from spinta.core.config import RawConfig
+from spinta.exceptions import CurrencyNotGiven, InvalidCurrencyCode, InvalidValue
+from spinta.manifests.components import Manifest
+from spinta.testing.client import create_test_client
+from spinta.testing.data import listdata
+from spinta.testing.manifest import bootstrap_manifest, load_manifest
+from spinta.types.datatype import Money
+
+MANIFEST = """
+d | r | b | m | property | type  | ref
+datasets/gov/example     |       |
+                         |       |
+  |   |   | Product      |       |
+  |   |   |   | price    | money | EUR
+"""
+
+
+def _load_price(rc: RawConfig, tmp_path: Path, value: object) -> object:
+    context = bootstrap_manifest(rc, MANIFEST, backend="memory", tmp_path=tmp_path, full_load=True)
+    store: Store = context.get("store")
+    manifest: Manifest = store.manifest
+    backend: Memory = manifest.backend
+    model = commands.get_model(context, manifest, "datasets/gov/example/Product")
+    payload = {"_op": "insert", "price": value}
+    context.set("transaction", validate_and_return_transaction(context, backend, write=True))
+    data = dataitem_from_payload(context, model, payload)
+    data.given = commands.load(context, model, payload)
+    commands.simple_data_check(context, data, model, backend)
+    return data.given["price"]
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_manifest(manifest_type: str, tmp_path: Path, rc: RawConfig):
+    manifest = load_manifest(rc, MANIFEST, manifest_type=manifest_type, tmp_path=tmp_path)
+    assert manifest == MANIFEST
+    prop = manifest.get_objects()["model"]["datasets/gov/example/Product"].properties["price"]
+    assert isinstance(prop.dtype, Money)
+    # Currency code is a unit of the amount, not an enum
+    assert prop.unit == "EUR"
+    assert prop.enum is None
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, None),
+        (0, Decimal("0")),
+        (100, Decimal("100")),
+        (99.99, Decimal("99.99")),
+        (-5.5, Decimal("-5.5")),
+        ("123", Decimal("123")),
+        ("123.45", Decimal("123.45")),
+        ("123 EUR", Decimal("123")),
+        ("123.45 EUR", Decimal("123.45")),
+    ],
+)
+def test_money_load(tmp_path: Path, rc: RawConfig, value: object, expected: Decimal | None):
+    assert _load_price(rc, tmp_path, value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        "abc",
+        "123.45 USD",
+        "EUR",
+        "123,45",
+        "123.45 EUR extra",
+        [1],
+    ],
+)
+def test_money_load_invalid(tmp_path: Path, rc: RawConfig, value: object):
+    with pytest.raises(InvalidValue):
+        _load_price(rc, tmp_path, value)
+
+
+@pytest.mark.parametrize("ref", ["eur", "EURO", "1"])
+def test_money_invalid_currency_code(tmp_path: Path, rc: RawConfig, ref: str):
+    with pytest.raises(InvalidCurrencyCode):
+        load_manifest(
+            rc,
+            f"""
+            d | m | property     | type  | ref
+            datasets/gov/example |       |
+              | Product          |       |
+              |   | price        | money | {ref}
+            """,
+            tmp_path=tmp_path,
+        )
+
+
+def test_money_without_currency_code(tmp_path: Path, rc: RawConfig):
+    # Amount and currency stored together (no `ref`) is not supported yet
+    with pytest.raises(CurrencyNotGiven):
+        load_manifest(
+            rc,
+            """
+            d | m | property     | type
+            datasets/gov/example |
+              | Product          |
+              |   | price        | money
+            """,
+            tmp_path=tmp_path,
+        )
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_postgresql(
+    manifest_type: str,
+    tmp_path: Path,
+    rc: RawConfig,
+    postgresql: str,
+    request: FixtureRequest,
+):
+    context = bootstrap_manifest(
+        rc,
+        """
+    d | r | b | m | property          | type   | ref
+    backends/postgres/dtypes/money    |        |
+      |   |   | Product               |        |
+      |   |   |   | name              | string |
+      |   |   |   | price             | money  | EUR
+    """,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/Product"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "getall", "search"])
+
+    for name, price in [("Duona", 1.99), ("Pienas", "0.1 EUR"), ("Sviestas", "3.30")]:
+        resp = app.post(f"/{model}", json={"name": name, "price": price})
+        assert resp.status_code == 201, resp.json()
+
+    resp = app.post(f"/{model}", json={"name": "Sūris", "price": "5 USD"})
+    assert resp.status_code == 400
+
+    resp = app.get(f"/{model}?sort(name)")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", 1.99),
+        ("Pienas", 0.1),
+        ("Sviestas", 3.3),
+    ]
+
+    resp = app.get(f"/{model}?price>1&sort(price)")
+    assert listdata(resp, "name", sort=False) == ["Duona", "Sviestas"]
