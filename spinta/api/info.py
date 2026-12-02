@@ -3,11 +3,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from spinta import commands
-from spinta.auth import authorized, get_default_auth_client_id
+from spinta.auth import authorized
 from spinta.backends.helpers import validate_and_return_transaction
 from spinta.components import Config, Context, Model, Namespace, UrlParams
 from spinta.core.constants import MODEL_INFO_NAME, SYSTEM_MODEL_NAMES
-from spinta.core.enums import Access, Action
+from spinta.core.enums import Action
 from spinta.core.ufuncs import Expr, bind
 from spinta.exceptions import InvalidExtraScopes, ModelNotFound, NoScopesForNamespaces
 from spinta.manifests.components import Manifest
@@ -31,6 +31,8 @@ async def info_api_get(context: Context, request: Request, params: UrlParams, ma
     if not isinstance(node, Namespace):
         raise ModelNotFound(model=node.name)
 
+    # Internal SQL manifests load models into the request's manifest.
+    manifest = node.manifest
     config: Config = context.get("config")
     if config.root and node.is_root():
         node = commands.get_namespace(context, manifest, config.root)

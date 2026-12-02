@@ -12,6 +12,7 @@ from spinta.testing.manifest import bootstrap_manifest
 
 @pytest.fixture
 def info_write_app(rc, postgresql, tmp_path, request):
+    rc = rc.fork({"default_auth_client": "default"})
     context = bootstrap_manifest(
         rc,
         """
@@ -127,7 +128,7 @@ def test_info_rejects_unsupported_methods_and_subresources(info_write_app):
 def test_get_info_and_changelog_use_the_same_timestamp_format(info_write_app):
     app = info_write_app
     model = "api/info/write/Target"
-    app.authmodel(model, ["insert", "changes"])
+    app.authmodel(model, ["insert", "changes", "getall"])
     send(app, model, "insert", {"name": "Example"})
     assert app.post(f"/{model}/:info/last_updated").status_code == 200
 
@@ -141,25 +142,27 @@ def test_get_info_and_changelog_use_the_same_timestamp_format(info_write_app):
 
 @pytest.fixture
 def info_read_app(rc, postgresql, tmp_path, request):
+    rc = rc.fork({"default_auth_client": "default"})
     context = bootstrap_manifest(
         rc,
         """
-    d | r | b | m                      | property | type   | access
-      |   |   | api/info/Direct        |          |        | open
-      |   |   |                        | name     | string |
-      |   |   | api/info_other/Outside |          |        | open
-      |   |   |                        | name     | string |
-    api/info/read                      |          |        | open
-      |   |   | Target                 |          |        | open
-      |   |   |                        | name     | string |
-      |   |   | TargetExtra            |          |        | protected
-      |   |   |                        | name     | string |
-      |   |   | Unreported             |          |        | open
-      |   |   |                        | name     | string |
-    api/info/read/nested               |          |        | open
-      |   |   | Child                  |          |        | open
-      |   |   |                        | name     | string |
-    api/info/empty                     |          |        | open
+    d | r | b | m               | property | type   | access
+      |   |   | api/info/Direct |          |        | open
+      |   |   |                 | name     | string |
+    api/info/read               |          |        | open
+      |   |   | Target          |          |        | open
+      |   |   |                 | name     | string |
+      |   |   | TargetExtra     |          |        | protected
+      |   |   |                 | name     | string |
+      |   |   | Unreported      |          |        | open
+      |   |   |                 | name     | string |
+    api/info/read/nested        |          |        | open
+      |   |   | Child           |          |        | open
+      |   |   |                 | name     | string |
+    api/info/empty              |          |        | open
+    api/info_other              |          |        | open
+      |   |   | Outside         |          |        | open
+      |   |   |                 | name     | string |
     """,
         backend=postgresql,
         tmp_path=tmp_path,
@@ -210,7 +213,7 @@ def test_info_reads_require_read_scope_for_protected_models(info_read_app, monke
     timestamp = _record_update(app, restricted)
     assert app.get(f"/{target}/:info").status_code == 404
 
-    app.authorize([f"uapi:/{restricted}/:create"], strict_set=True)
+    app.authorize([f"uapi:/{restricted}/:create", f"uapi:/{target}/:getall"], strict_set=True)
     assert app.get(f"/{restricted}/:info").status_code == 404
     assert app.head(f"/{restricted}/:info").status_code == 404
     assert app.head(f"/{target}/:info").status_code == 200
@@ -301,6 +304,44 @@ def test_get_namespace_info_requires_all_to_include_descendants(info_read_app):
             {"model": child, "last_updated_at": child_timestamp},
         ]
     }
+
+
+def test_get_namespace_info_uses_request_manifest(rc, postgresql, tmp_path, request):
+    context = bootstrap_manifest(
+        rc,
+        """
+    d | r | b | m                      | property | type   | access
+    api/partial/primary               |          |        | open
+      |   |   | Direct                 |          |        | open
+      |   |   |                        | name     | string |
+    api/partial/primary/nested        |          |        | open
+      |   |   | Child                  |          |        | open
+      |   |   |                        | name     | string |
+    api/partial_other                 |          |        | open
+      |   |   | Other                  |          |        | open
+      |   |   |                        | name     | string |
+    """,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type="internal_sql",
+        full_load=False,
+        request=request,
+    )
+    app = create_test_client(context, scope=["uapi:/:getall"])
+    direct = "api/partial/primary/Direct"
+    child = "api/partial/primary/nested/Child"
+    timestamps = {model: _record_update(app, model) for model in (direct, child)}
+
+    for path, expected in (
+        ("/api/partial/:info", []),
+        ("/api/partial/:all/:info", [direct, child]),
+        ("/api/partial/primary/:info", [direct]),
+    ):
+        response = app.get(path)
+        assert response.status_code == 200
+        assert response.json() == {
+            "_data": [{"model": model, "last_updated_at": timestamps[model]} for model in expected]
+        }
 
 
 @pytest.mark.parametrize("path", ["/api/info/empty/:info", "/api/:info"])
