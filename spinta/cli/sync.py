@@ -48,6 +48,16 @@ def prepare_api_context(context: Context) -> tuple[str, dict[str, str], str]:
 
 
 def sync(ctx: TyperContext) -> None:
+    # TEMPORARY: only check the Catalog connection and announce that Spinta is alive, no Dataset access.
+    # Revert by removing these lines.
+    context = prepare_context(ctx.obj)
+    credentials = get_configuration_credentials(context)
+    validate_credentials(credentials)
+    base_path, headers = get_base_path_and_headers(credentials)
+    validate_connection(base_path, headers)
+    echo(f"Spinta {spinta.__version__} is alive.")
+    return
+
     context, data_source_name, manifest_path = prepare_synchronization(ctx)
     base_path, headers, agent_name = prepare_api_context(context)
     validate_connection(base_path, headers)
