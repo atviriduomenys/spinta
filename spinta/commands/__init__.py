@@ -1361,3 +1361,8 @@ def redirect(context: Context, backend: Backend, model: Model, id_: str) -> str 
 @command()
 def create_redirect_entry():
     """Create new redirect entry."""
+
+
+@command()
+def record_model_update_attempt(context: Context, backend: Backend | None, model_info: Model, model_name: str) -> None:
+    """Record an update attempt for an authorized model in the metadata store."""
