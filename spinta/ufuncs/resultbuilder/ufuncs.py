@@ -28,6 +28,17 @@ def point(env: ResultBuilder, x: Selected, y: Selected) -> str:
     return f"POINT ({x} {y})"
 
 
+@ufunc.resolver(ResultBuilder, Selected, Selected)
+def money(env: ResultBuilder, amount: Selected, currency: Selected) -> str | None:
+    amount = env.data[amount.item]
+    currency = env.data[currency.item]
+    if amount is None:
+        return None
+    if isinstance(amount, float) and amount.is_integer():
+        amount = int(amount)
+    return f"{amount} {currency}" if currency else str(amount)
+
+
 @ufunc.resolver(ResultBuilder, Expr)
 def split(env: ResultBuilder, expr: Expr):
     args, kwargs = expr.resolve(env)

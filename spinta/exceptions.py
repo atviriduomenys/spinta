@@ -1300,7 +1300,7 @@ class ValuesForIdCantHaveSpecialSymbols(BaseError):
 class CurrencyNotGiven(UserError):
     template = (
         "Currency code (ISO 4217, for example EUR) must be given in `ref` column of {property!r} "
-        "property, because `money` without a currency code is not supported yet."
+        "property, or amount and currency must be given with `prepare: money(amount, currency)`."
     )
 
 
