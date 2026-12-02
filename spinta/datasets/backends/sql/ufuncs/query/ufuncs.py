@@ -870,6 +870,15 @@ def point(env: SqlQueryBuilder, x: Bind, y: Bind) -> Expr:
     )
 
 
+@ufunc.resolver(SqlQueryBuilder, Bind, Bind)
+def money(env: SqlQueryBuilder, amount: Bind, currency: Bind) -> Expr:
+    return Expr(
+        "money",
+        env.call("select", amount, nested=True),
+        env.call("select", currency, nested=True),
+    )
+
+
 @ufunc.resolver(SqlQueryBuilder)
 def distinct(env: SqlQueryBuilder):
     if env.model and env.model.external and not env.model.external.unknown_primary_key:

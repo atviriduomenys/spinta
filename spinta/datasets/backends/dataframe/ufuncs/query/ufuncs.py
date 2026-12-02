@@ -642,3 +642,12 @@ def cast(env: DaskDataFrameQueryBuilder, expr: Expr) -> Expr:
         raise InvalidArgumentInExpression(arguments=arguments, expr="cast")
 
     return Expr("cast")
+
+
+@ufunc.resolver(DaskDataFrameQueryBuilder, Bind, Bind)
+def money(env: DaskDataFrameQueryBuilder, amount: Bind, currency: Bind) -> Expr:
+    return Expr(
+        "money",
+        env.call("select", amount, nested=True),
+        env.call("select", currency, nested=True),
+    )

@@ -164,7 +164,8 @@ _money_re = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$")
 
 
 class Money(Number):
-    # Currency code (ISO 4217) is the property unit, given in `property.ref`.
+    # Currency code (ISO 4217) is the property unit, given in `property.ref`,
+    # or comes with each value from `prepare: money(amount, currency)`.
 
     def load(self, value: Any):
         if value is None or value is NA:
@@ -431,7 +432,7 @@ def link(context: Context, dtype: DataType) -> None:
 @commands.link.register(Context, Money)
 def link(context: Context, dtype: Money) -> None:
     set_dtype_backend(dtype)
-    if dtype.prop.unit is None:
+    if dtype.prop.unit is None and not dtype.prop.given.prepare:
         # A `ref` that is not a currency code is left in `prop.given.enum`
         if dtype.prop.given.enum:
             raise exceptions.InvalidCurrencyCode(dtype, code=dtype.prop.given.enum, property=dtype.prop.name)
