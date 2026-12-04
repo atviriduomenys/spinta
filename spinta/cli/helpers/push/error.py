@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 import requests
 import sqlalchemy as sa
 import tqdm
@@ -37,8 +39,7 @@ def get_rows_with_errors(
     )
     if not no_progress_bar:
         rows = tqdm.tqdm(rows, f"RETRY #{retry}", ascii=True, total=sum(counts.values()))
-    for row in rows:
-        yield row
+    yield from rows
 
 
 def get_rows_with_errors_counts(

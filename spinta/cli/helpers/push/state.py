@@ -1,5 +1,6 @@
 import datetime
 import json
+from collections.abc import Iterable, Iterator
 
 import sqlalchemy as sa
 
@@ -218,7 +219,7 @@ def save_page_values(
     page_values = json.dumps(page_values)
 
     if exists:
-        conn.execute(table.update().where((table.c.model == model_name)).values(value=page_values))
+        conn.execute(table.update().where(table.c.model == model_name).values(value=page_values))
     else:
         conn.execute(
             table.insert().values(

@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 import sqlalchemy as sa
 import tqdm
 
@@ -27,8 +29,7 @@ def get_deleted_rows(
         )
         if not no_progress_bar:
             rows = tqdm.tqdm(rows, "PUSH DELETED", ascii=True, total=total_count)
-        for row in rows:
-            yield row
+        yield from rows
 
 
 def _deletion_condition(table: sa.Table, session_id: str) -> sa.sql.elements.ColumnElement:

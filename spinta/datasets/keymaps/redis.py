@@ -4,7 +4,7 @@ import uuid
 from collections import Counter
 from collections.abc import Generator
 from copy import copy
-from typing import Any, Optional
+from typing import Any
 
 from redis import Redis
 from typer import echo
@@ -13,15 +13,17 @@ from spinta import commands
 from spinta.components import Context
 from spinta.core.config import RawConfig
 from spinta.datasets.keymaps.components import KeyMap, KeymapSyncData
+from spinta.datasets.keymaps.helpers import valid_keymap_value
 from spinta.exceptions import KeymapDuplicateMapping, KeyMapGivenKeyMissmatch
+from spinta.utils.json import fix_data_for_json
 
 
 class RedisKeyMap(KeyMap):
-    dsn: Optional[str] = None
+    dsn: str | None = None
     duplicate_warn_only: bool = False
-    sync_transaction_size: Optional[int] = None
+    sync_transaction_size: int | None = None
 
-    def __init__(self, dsn: Optional[str] = None):
+    def __init__(self, dsn: str | None = None):
         self.dsn = dsn
 
     def __enter__(self):
@@ -54,11 +56,11 @@ class RedisKeyMap(KeyMap):
     def _get_sync_table_name() -> str:
         return "keymap:sync"
 
-    def encode(self, name: str, value: Any, primary_key: Optional[str] = None) -> Optional[str]:
-        if value is None:
+    def encode(self, name: str, value: Any, primary_key: str | None = None) -> str | None:
+        if not valid_keymap_value(value):
             return None
 
-        serialized = json.dumps(value, sort_keys=True)
+        serialized = _serialize_value(value)
         value_table_name = self._get_value_table_name(name)
         key_table_name = self._get_key_table_name(name)
 
@@ -75,20 +77,20 @@ class RedisKeyMap(KeyMap):
         self.redis.hset(key_table_name, key, serialized)
         return key
 
-    def decode(self, name: str, key: str) -> Optional[object]:
+    def decode(self, name: str, key: str) -> object | None:
         serialized = self.redis.hget(self._get_key_table_name(name), key)
         return json.loads(serialized) if serialized is not None else None
 
     def contains(self, name: str, value: Any) -> bool:
-        if value is None:
+        if not valid_keymap_value(value):
             return False
-        serialized = json.dumps(value, sort_keys=True)
+        serialized = _serialize_value(value)
         return self.redis.hexists(self._get_value_table_name(name), serialized)
 
     def has_synced_before(self) -> bool:
         return bool(self.redis.hlen(self._get_sync_table_name()))
 
-    def get_last_synced_id(self, name: str) -> Optional[Any]:
+    def get_last_synced_id(self, name: str) -> Any | None:
         if last_sync_record := self.redis.hget(self._get_sync_table_name(), name):
             return json.loads(last_sync_record).get("cid")
         return None
@@ -111,11 +113,16 @@ class RedisKeyMap(KeyMap):
 
         metadata_table_name = self._get_metadata_table_name(name)
 
-        if value:
+        if valid_keymap_value(value):
             value_table_name = self._get_value_table_name(name)
             key_table_name = self._get_key_table_name(name)
 
-            serialized_value = json.dumps(value, sort_keys=True)
+            serialized_value = _serialize_value(value)
+
+            # Drop the old value mapping, so it no longer resolves to this key
+            old_value = self.redis.hget(key_table_name, key)
+            if old_value and old_value != serialized_value and self.redis.hget(value_table_name, old_value) == key:
+                self.redis.hdel(value_table_name, old_value)
 
             self.redis.hset(value_table_name, serialized_value, key)
             self.redis.hset(key_table_name, key, serialized_value)
@@ -149,6 +156,21 @@ class RedisKeyMap(KeyMap):
                 )
             else:
                 raise KeymapDuplicateMapping(key=name, key_count=affected_key_count, affected_count=affected_row_count)
+
+
+def _serialize_value(value: Any) -> str:
+    return json.dumps(fix_data_for_json(_uuid_to_str(value)), sort_keys=True)
+
+
+def _uuid_to_str(value: Any) -> Any:
+    # Synchronized UUIDs come from the API hyphenated, while fix_data_for_json gives .hex
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, list | tuple):
+        return [_uuid_to_str(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _uuid_to_str(v) for k, v in value.items()}
+    return value
 
 
 @commands.configure.register(Context, RedisKeyMap)

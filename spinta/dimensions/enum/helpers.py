@@ -1,23 +1,24 @@
 from __future__ import annotations
 
-from typing import Dict, List, Optional, TypeVar, Union, cast
+from typing import TypeVar, cast
 
 from spinta.components import Context, Model, Namespace, Property
 from spinta.core.access import link_access_param, load_access_param
-from spinta.core.enums import load_level, load_status, load_visibility
+from spinta.core.enums import Access, load_level, load_status, load_visibility
 from spinta.core.ufuncs import asttoexpr
 from spinta.dimensions.enum.components import EnumFormula, EnumItem, Enums, EnumValue
-from spinta.exceptions import EnumPrepareMissing, ValueNotInEnum
+from spinta.exceptions import EnumPrepareMissing, UndefinedEnum, ValueNotInEnum
 from spinta.manifests.components import Manifest
 from spinta.manifests.tabular.components import EnumRow
 from spinta.nodes import load_node
 from spinta.types.datatype import String
+from spinta.units.helpers import is_unit
 from spinta.utils.schema import NA
 
 
 def _load_enum_item(
     context: Context,
-    parents: List[Union[Property, Model, Namespace, Manifest]],
+    parents: list[Property | Model | Namespace | Manifest],
     data: EnumRow,
 ) -> EnumItem:
     item = EnumItem()
@@ -49,9 +50,9 @@ def _load_enum_item(
 
 def load_enums(
     context: Context,
-    parents: List[Union[Property, Model, Namespace, Manifest]],
-    enums: Optional[Dict[str, Dict[str, EnumRow]]],
-) -> Optional[Enums]:
+    parents: list[Property | Model | Namespace | Manifest],
+    enums: dict[str, dict[str, EnumRow]] | None,
+) -> Enums | None:
     if enums is None:
         return
     return {
@@ -61,17 +62,38 @@ def load_enums(
 
 
 def link_enums(
-    parents: List[Union[Property, Model, Namespace]],
-    enums: Optional[Enums],
+    parents: list[Property | Model | Namespace],
+    enums: Enums | None,
+    *,
+    default_access: Access = Access.private,
 ) -> None:
     if enums is None:
         return
     for enum in enums.values():
         for item in enum.values():
-            link_access_param(item, parents)
+            link_access_param(item, parents, default_access=default_access)
 
 
-def get_prop_enum(prop: Optional[Property]) -> EnumValue:
+def link_prop_enum(
+    prop: Property,
+) -> EnumValue | None:
+    if prop.given.enum:
+        enums: list[Enums] = (
+            [prop.enums]
+            + [prop.model.ns.enums]
+            + [ns.enums for ns in prop.model.ns.parents()]
+            + [prop.model.manifest.enums]
+        )
+        for enums_ in enums:
+            if enums_ and prop.given.enum in enums_:
+                return enums_[prop.given.enum]
+        if not is_unit(prop.dtype, prop.given.enum):
+            raise UndefinedEnum(prop, name=prop.given.enum)
+    elif prop.enums:
+        return prop.enums.get("")
+
+
+def get_prop_enum(prop: Property | None) -> EnumValue:
     if prop and prop.enum:
         return prop.enum
 
@@ -79,7 +101,7 @@ def get_prop_enum(prop: Optional[Property]) -> EnumValue:
 T = TypeVar("T")
 
 
-def prepare_enum_value(prop: Property, value: T) -> Union[T, List[T]]:
+def prepare_enum_value(prop: Property, value: T) -> T | list[T]:
     if enum := get_prop_enum(prop):
         source = [
             item.source for item in enum.values() if ((item.prepare is None and value is None) or item.prepare == value)

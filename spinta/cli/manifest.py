@@ -1,26 +1,25 @@
-from typing import Iterator, Union
-from typing import List
+from collections.abc import Iterator
 
-from typer import Argument
+from typer import Argument, Exit, Option, Typer, echo
 from typer import Context as TyperContext
-from typer import Option
-from typer import Typer
-from typer import echo
 
 from spinta.cli.helpers.store import load_manifest
 from spinta.components import Context
 from spinta.core.context import configure_context
 from spinta.core.enums import Access
+from spinta.exceptions import WsdlReadError
 from spinta.manifests.components import ManifestPath
 from spinta.manifests.internal_sql.components import InternalSQLManifest
 from spinta.manifests.internal_sql.helpers import write_internal_sql_manifest
-from spinta.manifests.tabular.components import ManifestColumn
-from spinta.manifests.tabular.components import ManifestRow
-from spinta.manifests.tabular.helpers import datasets_to_tabular
 from spinta.manifests.mermaid.helpers import write_mermaid_manifest
-from spinta.manifests.tabular.helpers import normalizes_columns
-from spinta.manifests.tabular.helpers import render_tabular_manifest_rows
-from spinta.manifests.tabular.helpers import write_tabular_manifest
+from spinta.manifests.rdf.writer import write_rdf_manifest
+from spinta.manifests.tabular.components import ManifestColumn, ManifestRow
+from spinta.manifests.tabular.helpers import (
+    datasets_to_tabular,
+    normalizes_columns,
+    render_tabular_manifest_rows,
+    write_tabular_manifest,
+)
 from spinta.naming.helpers import reformat_names
 from spinta.utils.enums import get_enum_by_name
 
@@ -36,29 +35,39 @@ def copy(
     access: str = Option("private", help=("Copy properties with at least specified access")),
     format_names: bool = Option(False, help=("Reformat model and property names.")),
     output: str | None = Option(None, "-o", "--output", help=("Output tabular manifest in a specified file")),
-    dataset: str | None = Option(None, "-d", "--dataset", help=("Main dataset name")),
+    dataset: str | None = Option(
+        None,
+        "-d",
+        "--dataset",
+        help=("Dataset name. Mermaid: main dataset. RDF Turtle: write only this dataset"),
+    ),
     columns: str | None = Option(None, "-c", "--columns", help=("Comma separated list of columns")),
     order_by: str | None = Option(
         None, help=("Order by a specified column (currently only access column is supported)")
     ),
     rename_duplicates: bool = Option(False, help=("Rename duplicate model names by adding number suffix")),
-    manifests: List[str] = Argument(None, help=("Source manifest files to copy from")),
+    manifests: list[str] = Argument(None, help=("Source manifest files to copy from")),
 ):
     """Copy models from CSV manifest files into another CSV manifest file"""
     context: Context = ctx.obj
     context = configure_context(context, manifests, check_names=not (format_names or rename_duplicates))
-    copy_manifest(
-        context,
-        source=source,
-        access=access,
-        format_names=format_names,
-        output=output,
-        columns=columns,
-        order_by=order_by,
-        rename_duplicates=rename_duplicates,
-        manifests=manifests,
-        dataset=dataset,
-    )
+    try:
+        copy_manifest(
+            context,
+            source=source,
+            access=access,
+            format_names=format_names,
+            output=output,
+            columns=columns,
+            order_by=order_by,
+            rename_duplicates=rename_duplicates,
+            manifests=manifests,
+            dataset=dataset,
+        )
+    except WsdlReadError as e:
+        # invalid or unreachable WSDL is a user error, traceback is not needed
+        echo(str(e), err=True)
+        raise Exit(code=1) from None
 
 
 def copy_manifest(
@@ -70,7 +79,7 @@ def copy_manifest(
     columns: str | None = None,
     order_by: str | None = None,
     rename_duplicates: bool = False,
-    manifests: List[str] = None,
+    manifests: list[str] = None,
     output_type: str | None = None,
     dataset: str | None = None,
 ):
@@ -90,8 +99,10 @@ def copy_manifest(
 
     if output and output.endswith(".mmd"):
         output_type = "mermaid"
+    elif output and output.endswith(".ttl"):
+        output_type = "rdf"
 
-    if internal or output_type == "mermaid":
+    if internal or output_type in ("mermaid", "rdf"):
         rows = _read_and_return_manifest(
             context,
             manifests,
@@ -116,6 +127,8 @@ def copy_manifest(
     if output:
         if output_type == "mermaid":
             write_mermaid_manifest(context, rows, dataset, output)
+        elif output_type == "rdf":
+            write_rdf_manifest(context, rows, output, access=access, dataset=dataset)
         elif internal:
             write_internal_sql_manifest(context, output, rows)
         else:
@@ -134,7 +147,7 @@ def copy_manifest(
 
 def _read_and_return_manifest(
     context: Context,
-    manifests: List[Union[str, ManifestPath]],
+    manifests: list[str | ManifestPath],
     *,
     external: bool = True,
     access: Access = Access.private,
@@ -163,7 +176,7 @@ def _read_and_return_manifest(
 
 def _read_and_return_rows(
     context: Context,
-    manifests: List[str],
+    manifests: list[str],
     *,
     external: bool = True,
     access: Access = Access.private,

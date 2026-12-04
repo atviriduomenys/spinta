@@ -3,8 +3,11 @@ import pytest
 from spinta import spyna
 from spinta.commands import prepare
 from spinta.components import Context, Model, Namespace, UrlParams, Version
+from spinta.core.config import RawConfig
+from spinta.core.enums import Mode
 from spinta.dimensions.scope.components import Scope
 from spinta.exceptions import InvalidValue, PropertiesNotFound, PropertyNotFound, ScopeNotFound
+from spinta.testing.manifest import prepare_manifest
 from spinta.testing.request import make_get_request
 from spinta.urlparams import _apply_custom_scope, _prepare_urlparams_from_path
 
@@ -34,6 +37,57 @@ def test_limit(context):
         _parse(context, "limit(0)")
     with pytest.raises(InvalidValue):
         _parse(context, "limit(-1)")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "_page=WyIzZjc5NjE4Ny1iYzQ4LTQzNmEtODA5Ny0zZTI4N2FlYTUzYjYiXQ==",
+        # As a client sends it, the padding percent encoded.
+        "_page=WyIzZjc5NjE4Ny1iYzQ4LTQzNmEtODA5Ny0zZTI4N2FlYTUzYjYiXQ%3D%3D",
+        "page('WyIzZjc5NjE4Ny1iYzQ4LTQzNmEtODA5Ny0zZTI4N2FlYTUzYjYiXQ==')",
+    ],
+)
+def test_page_token_is_given_as_a_parameter_or_as_a_call(context, query):
+    """`_page=<token>` is a parameter of its own, as `_limit` is, and the same as `page(<token>)`."""
+    assert _parse(context, query).page.values == ["3f796187-bc48-436a-8097-3e287aea53b6"]
+
+
+def test_page_is_still_a_name_to_select(context):
+    """Only `_page=` is the parameter, `_page` alone names the page values of an object."""
+    assert _parse(context, "select(_id,_page)").select is not None
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        # Not canonical Base64, the padding left out.
+        "bm90LWpzb24",
+        # Canonical Base64 of `not-json`.
+        "bm90LWpzb24=",
+        # Canonical Base64 of `{}`, JSON that is not a list of values.
+        "e30=",
+        # `[{}]`, `[[1]]` and `[1, {"a": 1}]`: a value of a column is a scalar.
+        "W3t9XQ==",
+        "W1sxXV0=",
+        "WzEsIHsiYSI6IDF9XQ==",
+    ],
+)
+def test_invalid_page_token_is_refused(context, token):
+    """A token that is not one Spinta wrote is a client error, not a server one."""
+    from spinta.exceptions import InvalidPageKey
+
+    for query in (f"_page={token}", f"page('{token}')"):
+        with pytest.raises(InvalidPageKey):
+            _parse(context, query)
+
+
+@pytest.mark.parametrize("query", ["page(123)", "page(1.5)", "page(null)", "page(true)"])
+def test_page_given_something_other_than_a_token_is_refused(context, query):
+    from spinta.exceptions import InvalidPageKey
+
+    with pytest.raises(InvalidPageKey):
+        _parse(context, query)
 
 
 @pytest.mark.parametrize(
@@ -381,3 +435,31 @@ class TestApplyCustomScopeWithNamespace:
         _apply_custom_scope(params)
 
         assert params.query is None
+
+
+PARAM_PROP_MANIFEST = """
+    d | r | b | m | property | type     | ref    | source                              | prepare       | access
+    example                  | dataset  |        |                                     |               |
+      | resource             | dask/xml |        | http://example.com/addresses/Street |               |
+      |   |   |              | param    | client | CLIENT_NAME                         | query('TEST') |
+      |   |   | Street       |          | id     | /GATVES/GATVE                       |               |
+      |   |   |   | id       | string   |        | GAT_ID                              |               | open
+      |   |   |   | client   | string   |        |                                     | param()       | open
+"""
+
+
+@pytest.mark.parametrize("mode", [Mode.internal, Mode.external], ids=["internal", "external"])
+def test_linked_property_condition_is_stripped_only_in_external_mode(rc: RawConfig, mode: Mode):
+    # Internal storage filters rows by ordinary conditions, so `client='ABC'` must stay in `query`. External models
+    # send a linked `eq()` to the data source as a request-time param instead (`param_props`).
+    context, manifest = prepare_manifest(rc, PARAM_PROP_MANIFEST, mode=mode)
+
+    params = prepare(context, UrlParams(), Version(), make_get_request("example/Street", "client='ABC'"))
+
+    assert params.model.mode is mode
+    if mode is Mode.internal:
+        assert params.query == [spyna.parse("client='ABC'")]
+        assert params.param_props is None
+    else:
+        assert params.query is None
+        assert len(params.param_props) == 1

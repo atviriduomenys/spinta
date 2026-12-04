@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 import pydoc
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, cast, overload
+from typing import TYPE_CHECKING, Any, cast, overload
 
 from spinta import commands, exceptions
 from spinta.auth import authorized
@@ -16,8 +16,7 @@ from spinta.core.config import RawConfig
 from spinta.core.enums import Action, Level, Mode, load_level, load_status, load_visibility
 from spinta.datasets.components import ExternalBackend
 from spinta.dimensions.comments.helpers import load_comments
-from spinta.dimensions.enum.components import Enums, EnumValue
-from spinta.dimensions.enum.helpers import link_enums, load_enums
+from spinta.dimensions.enum.helpers import link_enums, link_prop_enum, load_enums
 from spinta.dimensions.lang.helpers import load_lang_data
 from spinta.dimensions.param.helpers import load_params
 from spinta.dimensions.scope.components import Scope
@@ -25,7 +24,6 @@ from spinta.dimensions.scope.helpers import load_scopes
 from spinta.exceptions import (
     InlineEnumWithName,
     InvalidCustomPropertyTypeConfiguration,
-    InvalidCustomPropertyTypeWithArgsConfiguration,
     KeymapNotSet,
     MissingConfigurationParameter,
     ModelNotFound,
@@ -33,14 +31,13 @@ from spinta.exceptions import (
     PropertyNotFound,
     ReservedPropertySourceOrModelRefShouldBeSet,
     ReservedPropertyTypeShouldMatchPrimaryKey,
-    UndefinedEnum,
     UnknownPropertyType,
 )
 from spinta.hacks.urlparams import extract_params_sort_values
 from spinta.manifests.components import Manifest
 from spinta.manifests.tabular.components import PropertyRow
 from spinta.nodes import get_node, load_model_properties, load_node
-from spinta.types.datatype import UUID, Integer, Ref, String
+from spinta.types.datatype import UUID, Array, Integer, Ref, String
 from spinta.types.helpers import (
     check_model_name,
     check_property_name,
@@ -71,12 +68,6 @@ def _parse_distribution_strategy(
     model: Model,
     distribute: dict,
 ) -> DistributionStrategy:
-    if len(distribute) == 1:
-        distribute_type_str, value = next(iter(distribute.items()))
-        if value is NA:
-            distribute_type = get_enum_by_value(DistributionType, distribute_type_str)
-            return DistributionStrategy(distribute_type)
-
     distribute_type_str = distribute.get("type", None)
     if distribute_type_str is None:
         raise MissingConfigurationParameter(
@@ -156,7 +147,10 @@ def load(
     )
     load_level(context, model, model.level)
     load_status(model, model.status)
-    load_visibility(model, model.visibility)
+    # What the manifest gave, not the attribute: the node loader has already put the
+    # schema default into it when none was given, and `given` would record that
+    # default as given. Enum items and scopes pass the given value the same way.
+    load_visibility(model, data.get("visibility"))
 
     load_model_properties(context, model, Property, data.get("properties"))
 
@@ -238,7 +232,8 @@ def load(
 
 @load.register(Context, Base, dict, Manifest)
 def load(context: Context, base: Base, data: dict, manifest: Manifest) -> None:
-    load_level(context, base, data["level"])
+    # Not every manifest format gives a level for a base, for example RDF.
+    load_level(context, base, data.get("level"))
 
 
 @overload
@@ -352,42 +347,39 @@ def configure(context: Context, prop: Property):
         return
 
     prop_config = rc.to_dict(*prop_path)
-
     prop_config = flat_dicts_to_nested(prop_config)
+
+    if not prop_config:
+        return
+
     if backend := prop_config.get("backend"):
         prop.backend = backend
 
     if prop_type := prop_config.get("type"):
-        custom_type = None
-        if isinstance(prop_type, str):
-            custom_type = pydoc.locate(prop_type)
+        values = {key: rc.get(*prop_path, "type", key) for key in prop_type}
+        prop_type = values.pop("name", None)
+        if prop_type is None:
+            raise MissingConfigurationParameter(
+                prop, config_type="Property", config_object=prop.place, missing_params="type.name"
+            )
+
+        try:
+            custom_type = pydoc.locate(prop_type)(**values)
             if custom_type is None:
-                raise InvalidCustomPropertyTypeConfiguration(prop, custom_property_type=prop_type)
-        elif isinstance(prop_type, list):
-            values = {key: rc.get(*prop_path, "type", key) for key in prop_type}
-            prop_type = values.pop("name", None)
-            if prop_type is None:
-                raise MissingConfigurationParameter(
-                    prop, config_type="Property", config_object=prop.place, missing_params="type.name"
-                )
+                raise Exception
+        except Exception:
+            raise InvalidCustomPropertyTypeConfiguration(prop, custom_property_type=prop_type, args=values)
 
-            try:
-                custom_type = pydoc.locate(prop_type)(**values)
-                if custom_type is None:
-                    raise Exception
-            except Exception:
-                raise InvalidCustomPropertyTypeWithArgsConfiguration(prop, custom_property_type=prop_type, args=values)
-        if custom_type:
-            # Since this is called before load, it expects dict data that will be converted to Attribute
-            if not hasattr(prop, "external"):
-                prop.external = {
-                    "custom_type": custom_type,
-                }
-            else:
-                if not isinstance(prop.external, dict):
-                    prop.external = {"name": prop.external}
+        # Since this is called before load, it expects dict data that will be converted to Attribute
+        if not hasattr(prop, "external"):
+            prop.external = {
+                "custom_type": custom_type,
+            }
+        else:
+            if not isinstance(prop.external, dict):
+                prop.external = {"name": prop.external}
 
-                prop.external["custom_type"] = custom_type
+            prop.external["custom_type"] = custom_type
 
 
 @load.register(Context, Property, dict, Manifest)
@@ -399,6 +391,9 @@ def load(
 ) -> Property:
     config = context.get("config")
     prop.type = "property"
+    # Read before `load_node`, which hands back only what its schema did not take,
+    # `visibility` not among it, and puts the schema default into the attribute.
+    given_visibility = data.get("visibility")
     prop, data = load_node(context, prop, data, mixed=True)
     prop = cast(Property, prop)
 
@@ -425,7 +420,7 @@ def load(
     # prop.given.status = prop.status
     # prop.status = load_enum_type_item(prop, prop.status, Status)
     load_status(prop, prop.status)
-    load_visibility(prop, prop.visibility)
+    load_visibility(prop, given_visibility)
 
     if data["type"] is None:
         raise UnknownPropertyType(prop, type=data["type"])
@@ -456,7 +451,7 @@ def load(
     #         if '.id' not in prop.name:
     #             prop.model.unique = [list(map(lambda val: val.replace(
     #                 prop.name, prop.name + '._id'), val)) for val in prop.model.unique]
-    unit: Optional[str] = prop.enum
+    unit: str | None = prop.enum
     if unit is None:
         prop.given.enum = None
         prop.given.unit = None
@@ -473,25 +468,6 @@ def load(
     prop.given.name = prop.given_name
     prop.enums = load_enums(context, [prop] + parents, prop.enums)
     return prop
-
-
-def _link_prop_enum(
-    prop: Property,
-) -> Optional[EnumValue]:
-    if prop.given.enum:
-        enums: List[Enums] = (
-            [prop.enums]
-            + [prop.model.ns.enums]
-            + [ns.enums for ns in prop.model.ns.parents()]
-            + [prop.model.manifest.enums]
-        )
-        for enums_ in enums:
-            if enums_ and prop.given.enum in enums_:
-                return enums_[prop.given.enum]
-        if not is_unit(prop.dtype, prop.given.enum):
-            raise UndefinedEnum(prop, name=prop.given.enum)
-    elif prop.enums:
-        return prop.enums.get("")
 
 
 def property_is_private(prop: Property) -> bool:
@@ -532,8 +508,19 @@ def link(context: Context, prop: Property):
     link_access_param(
         prop, parents, use_given=not property_is_private(prop), default_access=config.default_access_level
     )
-    link_enums([prop] + parents, prop.enums)
-    prop.enum = _link_prop_enum(prop)
+    link_enums([prop] + parents, prop.enums, default_access=config.default_access_level)
+    if isinstance(prop.dtype, Array) and prop.dtype.items is not None:
+        # Array items are not linked as properties, so their access and inline enums are linked here.
+        # Items inherit access from the array property, and enums inherit it from the items.
+        items = prop.dtype.items
+        link_access_param(
+            items,
+            [prop] + parents,
+            use_given=not property_is_private(prop),
+            default_access=config.default_access_level,
+        )
+        link_enums([items, prop] + parents, items.enums, default_access=config.default_access_level)
+    prop.enum = link_prop_enum(prop)
 
 
 def _detect_cooperating_reserved_properties_and_check_validity(model: Model) -> None:
@@ -693,7 +680,7 @@ def authorize(context: Context, action: Action, prop: Property):
 
 @overload
 @commands.get_error_context.register(Model)
-def get_error_context(model: Model, *, prefix="this") -> Dict[str, str]:
+def get_error_context(model: Model, *, prefix="this") -> dict[str, str]:
     context = commands.get_error_context(model.manifest, prefix=f"{prefix}.manifest")
     context["schema"] = f"{prefix}.get_eid_for_error_context()"
     context["model"] = f"{prefix}.name"
@@ -706,7 +693,7 @@ def get_error_context(model: Model, *, prefix="this") -> Dict[str, str]:
 
 @overload
 @commands.get_error_context.register(Property)
-def get_error_context(prop: Property, *, prefix="this") -> Dict[str, str]:
+def get_error_context(prop: Property, *, prefix="this") -> dict[str, str]:
     context = commands.get_error_context(prop.model, prefix=f"{prefix}.model")
     context["property"] = f"{prefix}.place"
     context["attribute"] = f"{prefix}.external.name"
@@ -715,7 +702,7 @@ def get_error_context(prop: Property, *, prefix="this") -> Dict[str, str]:
 
 @overload
 @commands.get_error_context.register(Page)
-def get_error_context(prop: Page, *, prefix="this") -> Dict[str, str]:
+def get_error_context(prop: Page, *, prefix="this") -> dict[str, str]:
     context = commands.get_error_context(prop.model, prefix=f"{prefix}.model")
     context["page"] = f"{prefix}.get_repr_for_error()"
     return context
@@ -795,7 +782,7 @@ def create_page(page_info: PageInfo, data: dict) -> Page:
 
 
 @commands.create_page.register(PageInfo, (list, set, tuple))
-def create_page(page_info: PageInfo, data: Union[list, set, tuple]) -> Page:
+def create_page(page_info: PageInfo, data: list | set | tuple) -> Page:
     page = commands.create_page(page_info)
     page.update_values_from_list(data)
     return page

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import pathlib
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 import requests
 from dask.bag import from_sequence
@@ -19,6 +20,7 @@ from spinta.datasets.backends.dataframe.commands.read import (
 )
 from spinta.datasets.backends.helpers import is_file_path
 from spinta.dimensions.param.components import ResolvedParams
+from spinta.dimensions.param.helpers import get_param_props, linked_param_values, resolve_url_query_params
 from spinta.exceptions import CannotReadResource, UnexpectedErrorReadingData
 from spinta.manifests.dict.helpers import is_blank_node, is_list_of_dicts
 from spinta.typing import ObjectData
@@ -134,9 +136,11 @@ def _parse_json(data: str, source: str, model_props: dict) -> Iterator[dict[str,
     yield from _parse_json_with_params(data, source_list, model_props)
 
 
-def _get_data_json(data_source: str, source: str, model_props: dict) -> Iterator[dict[str, Any]]:
+def _get_data_json(
+    data_source: str, source: str, model_props: dict, headers: dict | None = None
+) -> Iterator[dict[str, Any]]:
     if data_source.startswith("http"):
-        response = requests.get(data_source, timeout=30)
+        response = requests.get(data_source, headers=headers or None, timeout=30)
         yield from _parse_json(response.text, source, model_props)
 
     elif is_file_path(data_source):
@@ -161,7 +165,8 @@ def getall(
     resource = model.external.resource
 
     builder = backend.query_builder_class(context)
-    builder.update(model=model, params={param.name: param for param in resource.params}, url_query_params=query)
+    builder.update(model=model, params={param.name: param for param in resource.params}, query=query)
+    param_props = get_param_props(kwargs.get("params"))
 
     props = {}
     for prop in model.flatprops.values():
@@ -175,17 +180,23 @@ def getall(
 
     meta = get_dask_dataframe_meta(model)
 
+    # Outgoing `query()` params are sent only to a data source URL, not to a local `prepare` source.
+    url_query: dict = {}
     if resource.external:
-        data_source = parametrize_bases(context, model, model.external.resource, resolved_params)
+        url_query = resolve_url_query_params(context, model, resource, param_props)
+        data_source = parametrize_bases(context, model, resource, resolved_params, url_query=url_query)
     elif resource.prepare is not NA:
         data_source = builder.resolve(resource.prepare)
     else:
         raise CannotReadResource(resource)
 
+    http_headers = {name: builder.resolve(value) for name, value in resource.http.headers.items()}
+
     df = (
         from_sequence(data_source)
-        .map(_get_data_json, source=model.external.name, model_props=props)
+        .map(_get_data_json, source=model.external.name, model_props=props, headers=http_headers)
         .flatten()
         .to_dataframe(meta=meta)
     )
-    yield from dask_get_all(context, query, df, backend, model, builder, extra_properties)
+    params = linked_param_values(model, url_query)
+    yield from dask_get_all(context, query, df, backend, model, builder, extra_properties, params=params)

@@ -48,6 +48,7 @@ CONFIG = {
             "gsheets": "spinta.manifests.tabular.components:GsheetsManifest",
             "sql": "spinta.manifests.sql.components:SqlManifest",
             "memory": "spinta.manifests.memory.components:MemoryManifest",
+            "wsdl": "spinta.manifests.wsdl.components:WsdlManifest",
             "json": "spinta.manifests.dict.components:JsonManifest",
             "xml": "spinta.manifests.dict.components:XmlManifest",
             "internal": "spinta.manifests.internal_sql.components:InternalSQLManifest",
@@ -235,8 +236,24 @@ CONFIG = {
     "default_auth_client": "default",
     # Public JWK key for validating auth bearer tokens.
     "token_validation_key": None,
+    # Authorization server identifier (`iss`) and URL.
+    "auth_server_id": None,
+    "auth_server_url": None,
+    # Resource server identifier (`aud`) and public URL (old name: `server_url`).
+    "resource_server_id": None,
+    "resource_server_url": None,
     # Limit access to specified namespace root.
     "root": None,
+    # Base URI for generated RDF URIs, used for classes, properties and concepts
+    # without an explicit `uri` when a manifest is written as RDF Turtle, for
+    # example `spinta copy manifest.csv -o manifest.ttl`. Example:
+    # `https://data.gov.lt/id/`.
+    "uri_prefix": "https://example.com",
+    # Allow RDF manifests to dereference web IRIs when they are read, to get
+    # titles and descriptions of classes, properties and concepts, and to
+    # follow `owl:imports` and concept schemes. Off by default, so that the
+    # result does not depend on the network.
+    "rdf_fetch_remote": False,
     "env": "prod",
     # Default limit of objects in a page
     # If None is given default is 100000
@@ -277,6 +294,8 @@ CONFIG = {
     # Default postgresql backend sharding distribution strategy (set it to `undistributed` to disable sharding)
     "default_distribution_strategy": "schema",
     "default_distribution_property": "_id",
+    # Script configuration parameters
+    "citus_reference_script_size": "10g",
     "environments": {
         "dev": {
             "keymaps.default": {

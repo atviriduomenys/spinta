@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from typing import List
-
 from spinta import commands
 from spinta.components import Context, Model, Property
+from spinta.dimensions.enum.helpers import link_prop_enum
 from spinta.exceptions import (
     InvalidIntermediateTableMappingRefCount,
     ModelReferenceKeyNotFound,
@@ -21,6 +20,8 @@ def link(context: Context, dtype: Array) -> None:
     # In case of a dynamic array, dtype of items is not known.
     if dtype.items:
         commands.link(context, dtype.items.dtype)
+        # Items are not linked as properties, so their enum is linked here.
+        dtype.items.enum = link_prop_enum(dtype.items)
 
     intermediate_model: str = dtype.model
     if intermediate_model is None:
@@ -40,7 +41,7 @@ def link(context: Context, dtype: Array) -> None:
     intermediate_model: Model = dtype.model
     if dtype.refprops:
         refprops = []
-        raw_refprops: List[str] = dtype.refprops
+        raw_refprops: list[str] = dtype.refprops
         for rprop in raw_refprops:
             if rprop not in dtype.model.properties:
                 raise ModelReferenceKeyNotFound(dtype, ref=rprop, model=dtype.model)

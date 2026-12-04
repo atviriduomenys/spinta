@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Dict
-
 from spinta.components import ExtraMetaData, Model
 from spinta.core.enums import Access, Status, Visibility
 from spinta.core.ufuncs import Env, Expr
@@ -30,6 +28,7 @@ class EnumItem(ExtraMetaData):
     visibility: Visibility | None = None
     eli: str | None = None
     count: int | None = None
+    uri: str | None = None
 
     schema = {
         "name": {"type": "string"},
@@ -53,11 +52,12 @@ class EnumItem(ExtraMetaData):
         "visibility": {"type": "string", "choices": Visibility, "default": "private"},
         "eli": {"type": "string"},
         "count": {"type": "integer"},
+        "uri": {"type": "string"},
     }
 
     def __init__(self):
         self.given = EnumValueGiven()
 
 
-EnumValue = Dict[str, EnumItem]
-Enums = Dict[str, EnumValue]
+EnumValue = dict[str, EnumItem]
+Enums = dict[str, EnumValue]

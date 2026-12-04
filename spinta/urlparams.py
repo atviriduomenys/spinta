@@ -1,7 +1,7 @@
 import re
 import urllib.parse
 from collections import OrderedDict
-from typing import Any, List, Union
+from typing import Any
 
 from starlette.requests import Request
 
@@ -18,8 +18,9 @@ from spinta.components import (
     Version,
     decode_page_values,
 )
-from spinta.core.enums import Action
+from spinta.core.enums import Action, Mode
 from spinta.core.ufuncs import Bind, Expr, asttoexpr
+from spinta.dimensions.param.components import ParamProperty, ParamPropertyBuilder
 from spinta.dimensions.scope.helpers import get_active_custom_scope
 from spinta.exceptions import InvalidPageKey, InvalidPageParameterCount, ModelNotFound
 from spinta.manifests.components import Manifest
@@ -60,9 +61,11 @@ def get_action(params: UrlParams, request: Request) -> Action:
         elif params.pk:
             return Action.GETONE
         else:
+            # `param_props` are query conditions too, they are extracted from `query` before this is called.
             search = any(
                 (
                     params.query,
+                    params.param_props,
                     params.select,
                     params.limit is not None,
                     params.offset is not None,
@@ -100,8 +103,42 @@ def prepare_urlparams(context: Context, params: UrlParams, request: Request):
         params_builder = RequestParamsBuilder(context).init(params)
         select_expr = _get_select_expr_from_params(params)
         params_builder.resolve(select_expr)
+    if params.query:
+        _resolve_param_props(context, params)
     if params.expand:
         params.expand = _get_expand_expr_from_params(params)
+
+
+def _resolve_param_props(context: Context, params: UrlParams) -> None:
+    """Resolve query conditions on source-less properties linked to resource params.
+
+    Each filter condition is resolved by `ParamPropertyBuilder`. A linked `eq()` returns `ParamProperty`, which is
+    moved to `params.param_props`; other conditions are kept in `params.query` as they are.
+
+    Only external models read through data sources that send `param_props` as query parameters need this. Internal
+    models are stored in their backend, so their conditions stay as ordinary filters.
+    """
+    model = params.model
+    if not isinstance(model, Model) or model.mode != Mode.external or not model.has_param_props:
+        return
+
+    builder = ParamPropertyBuilder(context).init(model=model)
+    query = []
+    for condition in params.query:
+        if _is_select_condition(condition):
+            query.append(condition)
+            continue
+        resolved = builder.resolve(asttoexpr(condition))
+        if isinstance(resolved, ParamProperty):
+            params.param_props = (params.param_props or []) + [resolved]
+        else:
+            query.append(condition)
+    params.query = query or None
+
+
+def _is_select_condition(condition: Any) -> bool:
+    # `select(...)` is a field selection, not a filter; it is handled by the select path.
+    return isinstance(condition, dict) and condition.get("name") == "select"
 
 
 def _get_expand_expr_from_params(params: UrlParams) -> Expr:
@@ -245,9 +282,22 @@ def _prepare_urlparams_from_path(params: UrlParams):
                 else:
                     if key_given:
                         raise InvalidPageParameterCount()
-                    if not is_url_safe_base64(bytes(arg, "ascii")):
+                    # A token comes from a client, so anything that is not one
+                    # Spinta wrote is refused rather than failing on the way:
+                    # `page(123)` gives a number, and canonical Base64 can hold
+                    # no JSON, or JSON that is not a list of values.
+                    if not isinstance(arg, str):
                         raise InvalidPageKey(key=arg)
-                    params.page.values = decode_page_values(arg)
+                    try:
+                        if not is_url_safe_base64(bytes(arg, "ascii")):
+                            raise InvalidPageKey(key=arg)
+                        values = decode_page_values(arg)
+                    except ValueError:
+                        raise InvalidPageKey(key=arg)
+                    # Spinta writes a value of a column, which JSON holds as a scalar.
+                    if not isinstance(values, list) or any(isinstance(value, list | dict) for value in values):
+                        raise InvalidPageKey(key=arg)
+                    params.page.values = values
                     key_given = True
         elif name == "expand":
             if params.expand is None:
@@ -294,7 +344,7 @@ def _join_path_parts(*parts: str) -> str:
 
 
 def _find_model_name_index(
-    parts: List[str],
+    parts: list[str],
 ) -> int:
     # By default, namespace, properties starts with lower case and Model starts with upper
     for i, part in enumerate(parts):
@@ -421,7 +471,7 @@ def get_model_from_params(
     context: Context,
     manifest: Manifest,
     params: UrlParams,
-) -> Union[Namespace, Model]:
+) -> Namespace | Model:
     name = params.path
     if params.ns:
         if commands.has_namespace(context, manifest, name):
@@ -564,7 +614,7 @@ def get_required_lang(context: Context, params: UrlParams):
 def get_preferred_accept_lang(
     request: Request,
     params: UrlParams = None,
-) -> List[str]:
+) -> list[str]:
     header = "accept-language"
     if params is not None and params.accept_langs:
         return params.accept_langs
@@ -576,7 +626,7 @@ def get_preferred_accept_lang(
 def get_preferred_content_lang(
     request: Request,
     params: UrlParams = None,
-) -> List[str]:
+) -> list[str]:
     header = "content-language"
     if params is not None and params.content_langs:
         return params.content_langs
