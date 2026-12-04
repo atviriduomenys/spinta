@@ -1,3 +1,6 @@
+import logging
+from collections.abc import Generator
+from contextlib import nullcontext
 from copy import deepcopy
 from typing import Any
 
@@ -22,6 +25,8 @@ from spinta.commands.read import PaginationMetaData, get_paginated_values
 from spinta.components import Context, Model, Page, get_page_size, pagination_enabled
 from spinta.ufuncs.querybuilder.components import QueryParams
 
+log = logging.getLogger(__name__)
+
 
 def _generate_push_rows(
     context: Context,
@@ -34,45 +39,61 @@ def _generate_push_rows(
     stop_on_error: bool = False,
     no_progress_bar: bool = False,
     push_counter: tqdm.tqdm | None = None,
-) -> PushRows:
+    error_counter: ErrorCounter | None = None,
+) -> Generator[PushRow, None, list[Model]]:
     if initial_page_data is None:
         initial_page_data = {}
 
     params = QueryParams()
     params.push = True
+    fully_scanned_models: list[Model] = []
     for model in models:
-        model_push_counter = None
-        if not no_progress_bar:
-            count = counts.get(model.name)
-            model_push_counter = tqdm.tqdm(desc=model.name, ascii=True, total=count, leave=False)
+        paginated = pagination_enabled(model)
+        start = initial_page_data.get(model.model_type()) if paginated else None
+        model_progress = (
+            nullcontext()
+            if no_progress_bar
+            else tqdm.tqdm(desc=model.name, ascii=True, total=counts.get(model.name), leave=False)
+        )
+        with model_progress as model_push_counter:
+            try:
+                # Deletion eligibility requires source errors to reach this model boundary.
+                if paginated:
+                    exhausted = yield from _generate_paginated_push_rows(
+                        context,
+                        model,
+                        commands.create_page(model.page, start),
+                        metadata,
+                        params,
+                        limit=limit,
+                        stop_on_error=True,
+                        push_counter=push_counter,
+                        model_push_counter=model_push_counter,
+                    )
+                else:
+                    yield from _generate_non_paginated_push_rows(
+                        context,
+                        model,
+                        params,
+                        metadata,
+                        stop_on_error=True,
+                        push_counter=push_counter,
+                        model_push_counter=model_push_counter,
+                    )
+                    exhausted = True
+            except Exception:
+                if stop_on_error:
+                    raise
+                log.exception("Error while scanning model %s for push.", model.name)
+                if error_counter is not None:
+                    error_counter.increase()
+                    if error_counter.has_reached_max():
+                        break
+            else:
+                if exhausted and not start:
+                    fully_scanned_models.append(model)
 
-        if pagination_enabled(model):
-            page = commands.create_page(model.page, initial_page_data.get(model.model_type(), None))
-            yield from _generate_paginated_push_rows(
-                context,
-                model,
-                page,
-                metadata,
-                params,
-                limit=limit,
-                stop_on_error=stop_on_error,
-                push_counter=push_counter,
-                model_push_counter=model_push_counter,
-            )
-        else:
-            yield from _generate_non_paginated_push_rows(
-                context,
-                model,
-                params,
-                metadata,
-                push_counter=push_counter,
-                model_push_counter=model_push_counter,
-                limit=limit,
-                stop_on_error=stop_on_error,
-            )
-
-        if model_push_counter is not None:
-            model_push_counter.close()
+    return fully_scanned_models
 
 
 def _generate_non_paginated_push_rows(
@@ -135,7 +156,7 @@ def _generate_paginated_push_rows(
     stop_on_error: bool = False,
     push_counter: tqdm.tqdm | None = None,
     model_push_counter: tqdm.tqdm | None = None,
-) -> PushRows:
+) -> Generator[PushRow, None, bool]:
     """
     This algorithm is the more advanced version of the non-paginated one, since it is able to sort values by deterministic keys, which
     in turn allows us to use merge join to compare data rows with push state rows.
@@ -146,7 +167,16 @@ def _generate_paginated_push_rows(
     data row.
     """
 
+    total_count = 0
+
     def _generate_rows() -> PushRows:
+        nonlocal total_count
+        if limit is not None:
+            if limit < 0:
+                raise ValueError("Push limit must be non-negative.")
+            if limit == 0:
+                return
+
         config = context.get("config")
 
         size = get_page_size(config, model)
@@ -155,17 +185,14 @@ def _generate_paginated_push_rows(
         rows = read_model_data(
             context, model, page=deepcopy(page), limit=limit, stop_on_error=stop_on_error, params=params
         )
-        total_count = 0
         data_push_count = 0
         state_push_count = 0
         data_row = next(rows, None)
         state_row = next(state_rows, None)
 
         while True:
-            if limit:
-                if total_count >= limit:
-                    break
-                total_count += 1
+            if limit is not None and total_count >= limit:
+                break
 
             if data_push_count >= size or state_push_count >= size:
                 state_rows = _get_state_rows_with_page(context, deepcopy(page), model_table, size)
@@ -197,18 +224,21 @@ def _generate_paginated_push_rows(
                     state_row = next(state_rows, None)
                     data_push_count += 1
                     state_push_count += 1
+                    total_count += 1
                     yield row
                     continue
 
                 delete_cond = _compare_for_delete_row(state_row, data_row, model_table, page)
-                update_model_page_with_new(page, model_table, data_row=data_row)
                 if not delete_cond:
+                    update_model_page_with_new(page, model_table, data_row=data_row)
                     data_row = next(rows, None)
                     data_push_count += 1
                     row.op = PushOperation.INSERT
+                    total_count += 1
                     yield row
                     continue
 
+                update_model_page_with_new(page, model_table, state_row=state_row)
                 state_row = next(state_rows, None)
                 state_push_count += 1
                 # By not returning the row, it will be treated for deletion, since session_id will be outdated
@@ -225,6 +255,7 @@ def _generate_paginated_push_rows(
                 data_push_count += 1
                 update_model_page_with_new(page, model_table, data_row=data_row)
                 data_row = next(rows, None)
+                total_count += 1
                 yield row
                 continue
 
@@ -242,6 +273,9 @@ def _generate_paginated_push_rows(
 
         yield result_row
 
+    # At exactly the limit, the reader may have stopped before the source reached EOF.
+    return limit is None or total_count < limit
+
 
 def _get_model_rows(
     context: Context,
@@ -253,12 +287,11 @@ def _get_model_rows(
     stop_on_error: bool = False,
     no_progress_bar: bool = False,
     error_counter: ErrorCounter | None = None,
-) -> PushRows:
+) -> Generator[PushRow, None, list[Model]]:
     counts = (
         count_rows(
             context,
             models,
-            limit=limit,
             stop_on_error=stop_on_error,
             error_counter=error_counter,
             initial_page_data=initial_page_data,
@@ -266,25 +299,26 @@ def _get_model_rows(
         if not no_progress_bar
         else {}
     )
-    push_counter = None
-    if not no_progress_bar:
-        push_counter = tqdm.tqdm(desc="PUSH", ascii=True, total=sum(counts.values()))
-    rows = _generate_push_rows(
-        context,
-        models,
-        counts,
-        metadata,
-        limit=limit,
-        initial_page_data=initial_page_data,
-        stop_on_error=stop_on_error,
-        no_progress_bar=no_progress_bar,
-        push_counter=push_counter,
-    )
-    for row in rows:
-        yield row
-
-    if push_counter is not None:
-        push_counter.close()
+    if limit is not None:
+        for model in models:
+            if model.name in counts and pagination_enabled(model):
+                counts[model.name] = min(counts[model.name], limit)
+    progress = nullcontext() if no_progress_bar else tqdm.tqdm(desc="PUSH", ascii=True, total=sum(counts.values()))
+    with progress as push_counter:
+        return (
+            yield from _generate_push_rows(
+                context,
+                models,
+                counts,
+                metadata,
+                limit=limit,
+                initial_page_data=initial_page_data,
+                stop_on_error=stop_on_error,
+                no_progress_bar=no_progress_bar,
+                push_counter=push_counter,
+                error_counter=error_counter,
+            )
+        )
 
 
 def read_rows(
@@ -305,7 +339,7 @@ def read_rows(
     if initial_page_data is None:
         initial_page_data = {}
 
-    yield from _get_model_rows(
+    fully_scanned_models = yield from _get_model_rows(
         context,
         models,
         state.metadata,
@@ -316,9 +350,12 @@ def read_rows(
         initial_page_data=initial_page_data,
     )
 
+    if error_counter is not None and error_counter.has_reached_max():
+        return
+
     yield PUSH_NOW
     yield from get_deleted_rows(
-        models,
+        fully_scanned_models,
         context,
         state.metadata,
         no_progress_bar=no_progress_bar,

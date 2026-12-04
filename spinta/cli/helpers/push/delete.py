@@ -31,6 +31,13 @@ def get_deleted_rows(
             yield row
 
 
+def _deletion_condition(table: sa.Table, session_id: str) -> sa.sql.elements.ColumnElement:
+    return sa.or_(
+        sa.and_(table.c.pushed.is_(None), table.c.error.is_(False)),
+        table.c.session_id.is_distinct_from(session_id),
+    )
+
+
 def _get_deleted_row_counts(
     models: list[Model],
     context: Context,
@@ -42,14 +49,7 @@ def _get_deleted_row_counts(
     for model in models:
         table = metadata.tables[model.name]
 
-        row_count = conn.execute(
-            sa.select(sa.func.count(table.c.id)).where(
-                sa.or_(
-                    sa.and_(table.c.pushed.is_(None), table.c.error.is_(False)),
-                    table.c.session_id != session_id,
-                )
-            )
-        )
+        row_count = conn.execute(sa.select(sa.func.count(table.c.id)).where(_deletion_condition(table, session_id)))
         counts[model.name] = row_count.scalar()
     return counts
 
@@ -69,7 +69,6 @@ def _iter_deleted_rows(
         size = get_page_size(config, model)
         table = metadata.tables[model.name]
         total = counts.get(model.name)
-
         if pagination_enabled(model):
             rows = _get_deleted_rows_with_page(
                 context,
@@ -78,13 +77,7 @@ def _iter_deleted_rows(
                 size,
             )
         else:
-            rows = conn.execute(
-                sa.select([table.c.id]).where(
-                    sa.or_(
-                        sa.and_(table.c.pushed.is_(None), table.c.error.is_(False)), table.c.session_id != session_id
-                    )
-                )
-            )
+            rows = conn.execute(sa.select([table.c.id]).where(_deletion_condition(table, session_id)))
         if not no_progress_bar:
             rows = tqdm.tqdm(rows, model.name, ascii=True, total=total, leave=False)
 
@@ -108,11 +101,7 @@ def _get_deleted_rows_with_page(
     for page_by in page.by.values():
         order_by.append(sa.asc(table.c[f"page.{page_by.prop.name}"]))
 
-    required_where_cond = sa.or_(
-        sa.and_(table.c.pushed.is_(None), table.c.error.is_(False)),
-        table.c.session_id != session_id,
-    )
-
+    required_where_cond = _deletion_condition(table, session_id)
     page_meta = PaginationMetaData(page_size=size)
 
     while not page_meta.is_finished:

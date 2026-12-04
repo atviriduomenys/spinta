@@ -62,6 +62,7 @@ def prepare_rows_with_errors(
         _id = row[table.c.id]
         checksum = row[table.c.checksum]
         data = json.loads(row[table.c.data]) if row[table.c.data] else {}
+        pending_delete = not data or data.get("_op") == PushOperation.DELETE.value
 
         status_code, resp = send_request(
             client,
@@ -77,7 +78,7 @@ def prepare_rows_with_errors(
         if status_code == 200:
             # Was deleted on local server, but found on target server,
             # which means we need to delete it
-            if not data:
+            if pending_delete:
                 yield prepare_rows_for_deletion(model, _id, error=True)
             # Was inserted or updated without errors
             elif checksum == get_data_checksum(resp, model):
@@ -92,7 +93,7 @@ def prepare_rows_with_errors(
 
         elif status_code == 404:
             # Was deleted on both - local and target servers
-            if not data:
+            if pending_delete:
                 conn.execute(table.delete().where((table.c.id == _id)))
                 yield PushRow(model, {"_type": type}, send=False)
             # Need to push again

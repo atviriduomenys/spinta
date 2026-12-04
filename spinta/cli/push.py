@@ -12,7 +12,7 @@ from spinta.cli.helpers.auth import require_auth
 from spinta.cli.helpers.data import ensure_data_dir
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.manifest import convert_str_to_manifest_path
-from spinta.cli.helpers.message import cli_error
+from spinta.cli.helpers.message import cli_error, cli_message
 from spinta.cli.helpers.push.components import PUSH_SESSION_ID, State
 from spinta.cli.helpers.push.read import read_rows
 from spinta.cli.helpers.push.state import init_push_state
@@ -21,7 +21,7 @@ from spinta.cli.helpers.push.utils import extract_dependant_nodes, load_initial_
 from spinta.cli.helpers.push.write import push_rows
 from spinta.cli.helpers.store import attach_backends, attach_keymaps, prepare_manifest
 from spinta.client import get_access_token, get_client_credentials
-from spinta.components import Config
+from spinta.components import Config, pagination_enabled
 from spinta.core.context import configure_context
 from spinta.core.enums import Action, Mode
 from spinta.datasets.keymaps.sync import sync_keymap
@@ -42,7 +42,7 @@ def push(
     ),
     dataset: str = Option(None, "-d", "--dataset", help="Push only specified dataset"),
     auth: str = Option(None, "-a", "--auth", help="Authorize as a client, defaults to {default_auth_client}"),
-    limit: int = Option(None, help="Limit number of rows read from each model"),
+    limit: int = Option(None, help="Limit the number of rows read from each paginated model."),
     chunk_size: str = Option("1m", help="Push data in chunks (1b, 1k, 2m, ...), default: 1m"),
     stop_time: str | None = Option(
         None,
@@ -67,7 +67,7 @@ def push(
         50, "--max-errors", help="If errors exceed given number, push command will be stopped."
     ),
     incremental: bool = Option(
-        False, "-i", "--incremental", help="Do an incremental push, only pushing objects from last page."
+        False, "-i", "--incremental", help="Resume each paginated model from its last saved page."
     ),
     page: list[str] | None = Option(None, "--page", help="Page value from which rows will be pushed."),
     page_model: str = Option(None, "--model", help="Model of the page value."),
@@ -150,6 +150,18 @@ def push(
 
         models = commands.traverse_ns_models(context, ns, manifest, Action.SEARCH, dataset_=dataset, source_check=True)
         models = sort_models_by_ref_and_base(list(models))
+
+        if incremental or limit is not None:
+            options = " and ".join(
+                option
+                for option, enabled in (("--incremental", incremental), ("--limit", limit is not None))
+                if enabled
+            )
+            non_paginated = [model.name for model in models if not pagination_enabled(model)]
+            if models and len(non_paginated) == len(models):
+                cli_error(f"{options} require pagination support. All selected models use non-paginated push.")
+            if non_paginated:
+                cli_message(f"Ignoring {options} for models without pagination: {', '.join(non_paginated)}.")
 
         state = State(*init_push_state(state, models))
         context.attach("push.state.conn", state.engine.begin)

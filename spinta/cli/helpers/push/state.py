@@ -162,7 +162,7 @@ def save_push_state(
         else:
             page = {}
 
-        if row.error:
+        if row.error and row.op is not PushOperation.DELETE:
             data = fix_data_for_json(row.data)
             data = json.dumps(data)
         else:

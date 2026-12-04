@@ -9,14 +9,28 @@ import requests
 import sqlalchemy as sa
 from pprintpp import pformat
 from requests import PreparedRequest
-from responses import POST, RequestsMock
+from responses import GET, POST, RequestsMock
 
-from spinta import commands
+from spinta import commands, spyna
+from spinta.auth import AdminToken
+from spinta.cli.helpers.data import read_model_data
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.push.components import PUSH_SESSION_ID, PushOperation, PushRow, State
-from spinta.cli.helpers.push.state import init_push_state, reset_pushed
-from spinta.cli.helpers.push.write import _map_sent_and_recv, get_row_for_error, push_rows, send_request
+from spinta.cli.helpers.push.error import get_rows_with_errors, get_rows_with_errors_counts
+from spinta.cli.helpers.push.read import read_rows
+from spinta.cli.helpers.push.state import consume_unchanged_rows, init_push_state, reset_pushed
+from spinta.cli.helpers.push.utils import get_data_checksum
+from spinta.cli.helpers.push.write import (
+    _map_sent_and_recv,
+    get_row_for_error,
+    prepare_rows_for_deletion,
+    push_rows,
+    send_request,
+)
+from spinta.cli.helpers.store import attach_backends, attach_keymaps
+from spinta.components import PageInfo
 from spinta.core.config import RawConfig
+from spinta.core.enums import Mode
 from spinta.manifests.tabular.helpers import striptable
 from spinta.testing.cli import SpintaCliRunner
 from spinta.testing.client import configure_remote_server, create_rc
@@ -249,6 +263,121 @@ def _matcher(match: Dict[str, Any]) -> Callable[..., Any]:
         return valid, reason
 
     return _match
+
+
+@pytest.fixture
+def push_source(rc: RawConfig, sqlite: Sqlite):
+    sqlite.init({"cities": [sa.Column("id", sa.Integer, primary_key=True), sa.Column("name", sa.Text)]})
+    sqlite.write("cities", [{"id": number, "name": f"City {number}"} for number in (1, 2, 3)])
+    context, manifest = load_manifest_and_context(
+        rc,
+        f"""
+    d | r | b | m | property | type    | ref | source | prepare          | access
+    example                  |         |     |        |                  |
+      | db                   | sql     |     | {sqlite.dsn} |           |
+      |   |   | City         |         | id  | cities | page(id, size:2) |
+      |   |   |   | id       | integer |     | id     |                  | open
+      |   |   |   | name     | string  |     | name   |                  | open
+        """,
+        mode=Mode.external,
+    )
+    model = commands.get_model(context, manifest, "example/City")
+    with context:
+        context.set("auth.token", AdminToken())
+        store = context.get("store")
+        commands.prepare(context, model.keymap)
+        attach_backends(context, store, manifest)
+        attach_keymaps(context, store)
+        yield context, model, sqlite
+
+
+@pytest.mark.parametrize(
+    "paginated,limit,start,expected_deleted",
+    [
+        pytest.param(False, None, {}, [1], id="non-paginated"),
+        pytest.param(True, None, {}, [1], id="paginated"),
+        pytest.param(True, 2, {}, [1], id="ends-before-limit"),
+        pytest.param(True, 1, {}, [], id="reaches-limit"),
+        pytest.param(True, 2, {"example/City": {"id": 1}}, [], id="resumes-from-cursor"),
+    ],
+)
+def test_push_sweeps_missing_rows_with_null_session(push_source, paginated, limit, start, expected_deleted):
+    context, model, source = push_source
+    model.page.enabled = paginated
+    source_rows = list(read_model_data(context, model, stop_on_error=True))
+    ids = {row["id"]: row["_id"] for row in source_rows}
+    source_conn = context.get(f"transaction.{model.backend.name}")
+    source_conn.execute(source.tables["cities"].delete().where(source.tables["cities"].c.id != 2))
+    state = State(*init_push_state("sqlite://", [model]))
+    table = state.metadata.tables[model.name]
+    with state.engine.begin() as conn, requests.Session() as client:
+        context.set("push.state.conn", conn)
+        context.set(PUSH_SESSION_ID, "current")
+        for row in source_rows[:2]:
+            page = {"page.id": row["id"]} if paginated else {}
+            conn.execute(
+                table.insert().values(
+                    id=row["_id"],
+                    pushed=datetime.datetime.now(),
+                    error=False,
+                    checksum=get_data_checksum(row, model),
+                    **page,
+                )
+            )
+        rows = read_rows(
+            context,
+            client,
+            "https://example.com",
+            [model],
+            state,
+            (5, 5),
+            limit=limit,
+            retry_count=0,
+            no_progress_bar=True,
+            initial_page_data=start,
+        )
+        deleted = [
+            spyna.parse(row.data["_where"])["args"][1]
+            for row in consume_unchanged_rows(context, rows, state.metadata)
+            if row.op is PushOperation.DELETE
+        ]
+        assert conn.execute(sa.select(table.c.session_id).where(table.c.id == ids[2])).scalar() == "current"
+    assert deleted == [ids[number] for number in expected_deleted]
+
+
+def test_push_pagination_keeps_pending_source_row(push_source):
+    context, model, source = push_source
+    source_rows = list(read_model_data(context, model, stop_on_error=True))
+    ids = {row["id"]: row["_id"] for row in source_rows}
+    source_conn = context.get(f"transaction.{model.backend.name}")
+    source_conn.execute(source.tables["cities"].delete().where(source.tables["cities"].c.id < 3))
+    state = State(*init_push_state("sqlite://", [model]))
+    table = state.metadata.tables[model.name]
+    with state.engine.begin() as conn, requests.Session() as client:
+        context.set("push.state.conn", conn)
+        context.set(PUSH_SESSION_ID, "current")
+        conn.execute(
+            table.insert(),
+            [
+                {
+                    "id": row["_id"],
+                    "page.id": row["id"],
+                    "session_id": "previous",
+                    "checksum": get_data_checksum(row, model),
+                }
+                for row in source_rows
+            ],
+        )
+        rows = read_rows(
+            context, client, "https://example.com", [model], state, (5, 5), retry_count=0, no_progress_bar=True
+        )
+        deleted = [
+            spyna.parse(row.data["_where"])["args"][1]
+            for row in consume_unchanged_rows(context, rows, state.metadata)
+            if row.op is PushOperation.DELETE
+        ]
+        assert conn.execute(sa.select(table.c.session_id).where(table.c.id == ids[3])).scalar() == "current"
+    assert deleted == [ids[1], ids[2]]
 
 
 def test_push_state__create(rc: RawConfig, responses: RequestsMock):
@@ -704,6 +833,166 @@ def test_push_state__delete(rc: RawConfig, responses: RequestsMock):
 
     query = sa.select([table.c.id, table.c.revision, table.c.error])
     assert list(conn.execute(query)) == []
+
+
+@pytest.mark.parametrize("target_status", [200, 404])
+@pytest.mark.parametrize("serialized_delete", [False, True])
+@pytest.mark.parametrize("paginated", [False, True])
+def test_push_state__retry_delete(
+    rc: RawConfig, responses: RequestsMock, target_status: int, serialized_delete: bool, paginated: bool
+):
+    context, manifest = load_manifest_and_context(
+        rc,
+        """
+       m | property | type   | access
+       City         |        |
+         | name     | string | open
+       """,
+    )
+    model = commands.get_model(context, manifest, "City")
+    model.page = PageInfo(model, enabled=paginated, size=10, keys={"_id": model.properties["_id"]})
+    models = [model]
+    state = State(*init_push_state("sqlite://", models))
+    table = state.metadata.tables[model.name]
+    row_id = "4d741843-4e94-4890-81d9-5af7c5b5989a"
+    revision = "f91adeea-3bb8-41b0-8049-ce47c7530bdc"
+    server = "https://example.com"
+    timeout = (5, 5)
+    target_row = {"_type": model.name, "_id": row_id, "_revision": revision}
+    delete_row = prepare_rows_for_deletion(model, row_id)
+    payload = {**delete_row.data, "_op": "delete"}
+
+    with state.engine.begin() as conn, requests.Session() as client:
+        context.set("push.state.conn", conn)
+        context.set(PUSH_SESSION_ID, "current")
+        page = {"page._id": row_id} if paginated else {}
+        conn.execute(table.insert().values(id=row_id, revision=revision, error=False, **page))
+        if serialized_delete:
+            conn.execute(table.update().values(error=True, data=json.dumps(payload), session_id="current"))
+        else:
+            responses.add(POST, server, status=500, body="DELETE failed", match=[_matcher(payload)])
+            push_rows(
+                context=context,
+                client=client,
+                server=server,
+                rows=iter([delete_row]),
+                state=state,
+                chunk_size=CHUNK_SIZE,
+                timeout=timeout,
+            )
+            pending = conn.execute(table.select()).one()
+            assert pending.error is True
+
+        old_page = {"page._id": "unread"} if paginated else {}
+        conn.execute(table.insert().values(id="unread", error=True, session_id="previous", **old_page))
+        counts = get_rows_with_errors_counts(models, context, state.metadata)
+        assert counts == {model.name: 1}
+
+        target_url = f"{server}/{model.name}/{row_id}"
+        responses.add(GET, target_url, status=target_status, json=target_row)
+        if target_status == 200:
+            responses.add(POST, server, json={"_data": [target_row]}, match=[_matcher(payload)])
+
+        rows = get_rows_with_errors(
+            client, server, models, context, state.metadata, counts, 1, timeout, no_progress_bar=True
+        )
+        push_rows(
+            context=context,
+            client=client,
+            server=server,
+            rows=rows,
+            state=state,
+            chunk_size=CHUNK_SIZE,
+            timeout=timeout,
+            stop_on_error=True,
+        )
+
+        assert [call.request.url for call in responses.calls if call.request.method == GET] == [target_url]
+        assert conn.execute(sa.select(table.c.id)).scalars().all() == ["unread"]
+        if not serialized_delete:
+            assert pending.data is None
+
+
+@pytest.mark.parametrize("scan_fails", [False, True])
+def test_push_incomplete_scan_retries_only_rows_seen_this_run(push_source, responses: RequestsMock, scan_fails: bool):
+    context, model, source = push_source
+    model.page.size = 1
+    source_rows = list(read_model_data(context, model, stop_on_error=True))
+    city = source_rows[0]
+    unread = source_rows[2]["_id"]
+    source_conn = context.get(f"transaction.{model.backend.name}")
+    cities = source.tables["cities"]
+    state = State(*init_push_state("sqlite://", [model]))
+    table = state.metadata.tables[model.name]
+    server = "https://example.com"
+    timeout = (5, 5)
+    remote_city = {**city, "_revision": "new"}
+    responses.add(POST, server, status=500, body="INSERT failed", match=[_matcher({**city, "_op": "insert"})])
+    responses.add(GET, f"{server}/{model.name}/{city['_id']}", status=404)
+    responses.add(POST, server, json={"_data": [remote_city]}, match=[_matcher({**city, "_op": "insert"})])
+
+    def disconnect_source_after_first_row(rows):
+        first = next(rows)
+        yield first
+        source_conn.close()
+        yield from rows
+
+    with state.engine.begin() as conn, requests.Session() as client:
+        context.set("push.state.conn", conn)
+        context.set(PUSH_SESSION_ID, "current")
+        conn.execute(table.insert().values(id=unread, session_id="previous", error=True, **{"page.id": 3}))
+        errors = ErrorCounter(5)
+        rows = read_rows(
+            context,
+            client,
+            server,
+            [model],
+            state,
+            timeout,
+            limit=None if scan_fails else 1,
+            retry_count=1,
+            no_progress_bar=True,
+            error_counter=errors,
+        )
+        if scan_fails:
+            rows = disconnect_source_after_first_row(rows)
+        push_rows(
+            context=context,
+            client=client,
+            server=server,
+            rows=rows,
+            state=state,
+            chunk_size=CHUNK_SIZE,
+            timeout=timeout,
+        )
+        assert errors.has_errors() is scan_fails
+        assert conn.execute(sa.select(table.c.error).where(table.c.id == city["_id"])).scalar() is False
+        assert conn.execute(sa.select(table.c.error).where(table.c.id == unread)).scalar() is True
+
+        full_context = context.fork("full push")
+        full_context.set(PUSH_SESSION_ID, "full")
+        full_context.set(f"keymap.{model.keymap.name}", context.get(f"keymap.{model.keymap.name}"))
+        with model.backend.engine.begin() as recovery_conn:
+            recovery_conn.execute(cities.delete().where(cities.c.id != 1))
+            full_context.set(f"transaction.{model.backend.name}", recovery_conn)
+            delete = {**prepare_rows_for_deletion(model, unread).data, "_op": "delete"}
+            remote_unread = {"_type": model.name, "_id": unread, "_revision": "new"}
+            responses.add(POST, server, status=500, body="DELETE failed", match=[_matcher(delete)])
+            responses.add(GET, f"{server}/{model.name}/{unread}", status=200, json=remote_unread)
+            responses.add(POST, server, json={"_data": [remote_unread]}, match=[_matcher(delete)])
+            rows = read_rows(full_context, client, server, [model], state, timeout, retry_count=1, no_progress_bar=True)
+            push_rows(
+                context=full_context,
+                client=client,
+                server=server,
+                rows=rows,
+                state=state,
+                chunk_size=CHUNK_SIZE,
+                timeout=timeout,
+            )
+            assert conn.execute(sa.select(table.c.id, table.c.error, table.c.session_id)).all() == [
+                (city["_id"], False, "full")
+            ]
 
 
 def test_push_state__retry(rc: RawConfig, responses: RequestsMock):
