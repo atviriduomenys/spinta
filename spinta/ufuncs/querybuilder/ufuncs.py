@@ -380,7 +380,8 @@ def validate_dtype_for_select(env, dtype: String, selected_props: list[Property]
     if dtype.prop.parent and isinstance(dtype.prop.parent.dtype, Text):
         parent = dtype.prop.parent
         for prop in selected_props:
-            if parent.name == prop.name or prop == dtype.prop:
+            # Compare places, not names, see the `Text` validation above.
+            if parent.place == prop.place or prop == dtype.prop:
                 raise CannotSelectTextAndSpecifiedLang(parent.dtype)
 
 

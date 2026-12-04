@@ -2,12 +2,13 @@ import sqlalchemy as sa
 from sqlalchemy.sql.type_api import TypeEngine
 
 from spinta import commands
+from spinta.backends import is_technical_model
 from spinta.backends.constants import TableType
 from spinta.backends.helpers import TableIdentifier, get_table_identifier
 from spinta.backends.postgresql.components import PostgreSQL
 from spinta.backends.postgresql.helpers import get_column_name
 from spinta.backends.postgresql.helpers.name import get_pg_column_name, get_pg_foreign_key_name
-from spinta.backends.postgresql.helpers.type import validate_type_assignment
+from spinta.backends.postgresql.helpers.type import get_model_id_column_type, validate_type_assignment
 from spinta.components import Context, Property
 from spinta.types.datatype import Ref
 
@@ -15,7 +16,6 @@ from spinta.types.datatype import Ref
 @commands.prepare.register(Context, PostgreSQL, Ref)
 def prepare(context: Context, backend: PostgreSQL, dtype: Ref, propagate: bool = True, **kwargs):
     validate_type_assignment(context, backend, dtype)
-    pkey_type = commands.get_primary_key_type(context, backend)
     columns = []
 
     if not dtype.inherited:
@@ -28,7 +28,10 @@ def prepare(context: Context, backend: PostgreSQL, dtype: Ref, propagate: bool =
             dtype.prop,
             table_identifier=table_identifier,
             referenced_table_identifier=referenced_table_identifier,
-            column_type=pkey_type,
+            # Reference is stored with the type of the referenced `_id`.
+            column_type=get_model_id_column_type(context, backend, dtype.model),
+            # Only models of technical datasets hold data in this database, the others are only interfaces.
+            foreign_key=is_technical_model(dtype.model),
         )
     if not propagate:
         return columns
@@ -49,6 +52,7 @@ def get_pg_foreign_key(
     column_type: TypeEngine,
     table_identifier: TableIdentifier,
     referenced_table_identifier: TableIdentifier,
+    foreign_key: bool = True,
 ) -> list[sa.Column | sa.Constraint]:
     column_name = "_id" if prop.list and prop.place == prop.list.place else get_column_name(prop) + "._id"
     nullable = not prop.dtype.required
@@ -63,6 +67,10 @@ def get_pg_foreign_key(
             unique=prop.dtype.unique,
             comment=column_name,
         ),
+    ]
+    if not foreign_key:
+        return columns
+    columns.append(
         sa.ForeignKeyConstraint(
             [pg_column_name],
             [f"{referenced_table_identifier.pg_qualified_name}._id"],
@@ -73,6 +81,6 @@ def get_pg_foreign_key(
                 referred_table_identifier=referenced_table_identifier,
                 column_name=pg_column_name,
             ),
-        ),
-    ]
+        )
+    )
     return columns

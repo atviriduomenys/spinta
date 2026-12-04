@@ -1016,6 +1016,14 @@ class InvalidScopes(UserError):
     template = "Request contains invalid, unknown or malformed scopes: {scopes}."
 
 
+class TooManyRowLevelScopes(UserError):
+    status_code = 403
+    template = (
+        "Token has more than one row-level scope for model {model!r}: {scopes}. "
+        "Only one row-level scope per model is allowed."
+    )
+
+
 class NoScopesForNamespaces(UserError):
     template = "Request contains no scopes from available namespaces: {namespaces}."
 
@@ -1229,6 +1237,14 @@ class InvalidCredentialsConfigurationException(UserError):
     """
 
 
+class AgreementSyncFailed(UserError):
+    template = """
+        Could not activate {failed_count} of {total_count} agreements in the Catalog.
+        Agreement IDs that were not activated: {agreement_ids}.
+    """
+    context = {"failed_count": None, "total_count": None, "agreement_ids": None}
+
+
 class AgentRelatedDataServiceDoesNotExist(UserError):
     template = """
         Data Service related to the Agent that is executing the synchronization request does not exist. 
@@ -1359,7 +1375,18 @@ class ReservedPropertyTypeShouldMatchPrimaryKey(BaseError):
 
 
 class ReservedPropertySourceOrModelRefShouldBeSet(BaseError):
-    template = "The reserved property {property} should be in a model which has a ref value or it itself should have a source value."
+    template = (
+        "The reserved property {property} should be in a model which has a ref value or it itself should have a "
+        "source value. Add a ref to the model (for example ref=code), or remove the explicit _id property so "
+        "that the generated primary key is used."
+    )
+
+
+class ReservedPropertyTypeShouldMatchBaseId(BaseError):
+    template = (
+        "The _id of model {model} is {model_type}, but its base model {base_model} has _id of type {base_type}. "
+        "Inherited models must have the same _id type, declare _id of type {base_type} in {model}."
+    )
 
 
 class Base32TypeOnlyAllowedOnIdOrRevision(BaseError):

@@ -104,6 +104,27 @@ Or to a property::
     uapi:/geo/Country/@code/:getall
     uapi:/geo/Country/@code/:search
 
+Row-level scopes
+----------------
+
+A model can define named scopes with a `prepare` filter (see the custom scope
+section). A client can be given a row-level scope for such a scope name, for
+example ``uapi:/geo/Country/@big/:getall``, where ``big`` is a scope of the
+``geo/Country`` model. Every read of the model by this token is then filtered
+by the scope, and the client does not need to add ``/@big`` to the URL.
+
+- Row-level scopes grant only ``:getall`` and ``:search``. They are read-only,
+  and ``:getone``, ``:changes``, and write actions are not granted.
+- A token with a row-level scope for a model reaches the model only through
+  that scope. Model-level and namespace-level grants for the same model are
+  ignored, so they cannot bypass the filter.
+- A token can have at most one row-level scope per model. More than one is
+  rejected with ``403``.
+- A URL custom scope (``/@big``) is combined with the row-level scope, and both
+  filters apply.
+- A scope whose name is the same as a property name is a property scope, not a
+  row-level scope. Use a different name for the row-level filter.
+
 Old format scopes (Deprecated and will be removed)
 ==================================================
 

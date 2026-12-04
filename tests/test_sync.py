@@ -8,6 +8,7 @@ import pytest
 
 import spinta
 from spinta.cli.helpers.sync.api_helpers import STATIC_BASE_PATH_TAIL, get_catalog_base_path
+from spinta.cli.helpers.sync.controllers.agreement import sync_agreements
 from spinta.cli.helpers.sync.controllers.synchronization.manifest_catalog_to_agent import (
     execute_manifest_synchronization_catalog_to_agent,
 )
@@ -18,7 +19,11 @@ from spinta.cli.helpers.sync.helpers import (
 )
 from spinta.client import RemoteClientCredentials
 from spinta.core.config import RawConfig
-from spinta.exceptions import AgentRelatedDataServiceDoesNotExist, InvalidCredentialsConfigurationException
+from spinta.exceptions import (
+    AgentRelatedDataServiceDoesNotExist,
+    AgreementSyncFailed,
+    InvalidCredentialsConfigurationException,
+)
 from spinta.manifests.tabular.helpers import render_tabular_manifest, striptable
 from spinta.testing.cli import SpintaCliRunner
 from spinta.testing.manifest import load_manifest_and_context
@@ -802,3 +807,86 @@ class TestSynchronizationPathCatalogToAgent:
                 "data": {},
             }
         ]
+
+
+class TestAgreementSync:
+    AGREEMENT_LIST_URL = "/uapi/datasets/gov/vssa/ror/dcat/Agreement/"
+
+    def test_success_activates_all_listed_agreements(
+        self,
+        rc: RawConfig,
+        cli: SpintaCliRunner,
+        requests_mock: MagicMock,
+        credentials: RemoteClientCredentials,
+    ):
+        requests_mock.post(f"{credentials.server}/auth/token", status_code=HTTPStatus.OK, json={"access_token": "t"})
+        requests_mock.post(
+            f"{credentials.resource_server_url}/uapi/datasets/gov/vssa/ror/dcat/Connection/check",
+            status_code=HTTPStatus.NO_CONTENT,
+        )
+        mock_agreement_list = requests_mock.get(
+            f"{credentials.resource_server_url}{self.AGREEMENT_LIST_URL}",
+            status_code=HTTPStatus.OK,
+            json={"_data": [{"_id": "a1"}, {"_id": "a2"}]},
+        )
+        mock_sync_done_a1 = requests_mock.put(
+            f"{credentials.resource_server_url}{self.AGREEMENT_LIST_URL}a1/sync-done/",
+            status_code=HTTPStatus.NO_CONTENT,
+        )
+        mock_sync_done_a2 = requests_mock.put(
+            f"{credentials.resource_server_url}{self.AGREEMENT_LIST_URL}a2/sync-done/",
+            status_code=HTTPStatus.NO_CONTENT,
+        )
+
+        cli.invoke(rc, args=["sync"], catch_exceptions=False)
+
+        assert len(get_request_context(mock_agreement_list)) == 1
+        assert get_request_context(mock_sync_done_a1)[0]["method"] == "PUT"
+        assert get_request_context(mock_sync_done_a2)[0]["url"] == (
+            f"{credentials.resource_server_url}{self.AGREEMENT_LIST_URL}a2/sync-done/"
+        )
+        assert mock_sync_done_a1.request_history[0].headers["Authorization"] == "Bearer t"
+
+    def test_failure_reports_agreements_that_were_not_activated(
+        self,
+        requests_mock: MagicMock,
+        credentials: RemoteClientCredentials,
+    ):
+        base_path = f"{credentials.resource_server_url}/uapi/datasets/gov/vssa/ror/dcat"
+        headers = {"Authorization": "Bearer t"}
+        requests_mock.get(
+            f"{base_path}/Agreement/",
+            status_code=HTTPStatus.OK,
+            json={"_data": [{"_id": "a1"}, {"_id": "a2"}]},
+        )
+        mock_sync_done_a1 = requests_mock.put(
+            f"{base_path}/Agreement/a1/sync-done/",
+            status_code=HTTPStatus.NOT_FOUND,
+            json={"code": "not_found", "message": "Not found."},
+        )
+        mock_sync_done_a2 = requests_mock.put(
+            f"{base_path}/Agreement/a2/sync-done/",
+            status_code=HTTPStatus.NO_CONTENT,
+        )
+
+        with pytest.raises(AgreementSyncFailed) as exception:
+            sync_agreements(base_path, headers)
+
+        assert "1 of 2 agreements" in str(exception.value)
+        assert "a1" in str(exception.value)
+        # A failure does not stop the remaining agreements.
+        assert len(get_request_context(mock_sync_done_a1)) == 1
+        assert len(get_request_context(mock_sync_done_a2)) == 1
+
+    def test_success_without_agreements_does_not_call_sync_done(
+        self,
+        requests_mock: MagicMock,
+        credentials: RemoteClientCredentials,
+    ):
+        base_path = f"{credentials.resource_server_url}/uapi/datasets/gov/vssa/ror/dcat"
+        requests_mock.get(f"{base_path}/Agreement/", status_code=HTTPStatus.OK, json={"_data": []})
+        mock_sync_done = requests_mock.put(f"{base_path}/Agreement/a1/sync-done/", status_code=HTTPStatus.NO_CONTENT)
+
+        sync_agreements(base_path, {"Authorization": "Bearer t"})
+
+        assert get_request_context(mock_sync_done) == []

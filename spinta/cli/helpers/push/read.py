@@ -308,7 +308,8 @@ def _compare_data_with_state_rows(
     state_row: Any,
     model_table: sa.Table,
 ):
-    return data_row["_id"] == state_row[model_table.c["id"]]
+    # State table stores ids as text, while `_id` may be an int.
+    return str(data_row["_id"]) == str(state_row[model_table.c["id"]])
 
 
 def _compare_data_with_state_row_keys(data_row: Any, state_row: Any, model_table: sa.Table, page: Page):

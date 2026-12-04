@@ -175,8 +175,9 @@ def cast_backend_to_python(
     )
     encoding_values = list(id_processed_data.values())
 
-    # If all values are None, treat it as None given
-    if all(value is None for value in encoding_values):
+    # If all values are None or empty, treat it as None given. Sources use an empty string for a missing reference,
+    # which is not a valid value for the `_id` of the referenced model.
+    if all(value is None or value == "" for value in encoding_values):
         return None
 
     # Backwards compatibility, all nested values are converted to list values without keys

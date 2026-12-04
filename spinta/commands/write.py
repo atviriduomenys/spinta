@@ -15,13 +15,14 @@ from spinta.accesslog import AccessLog, log_async_response
 from spinta.auth import Scopes, check_scope
 from spinta.backends.components import Backend
 from spinta.backends.constants import BackendFeatures
+from spinta.backends.helpers import is_custom_id_prop
 from spinta.components import Context, DataItem, DataStream, DataSubItem, Model, Namespace, Node, Property, UrlParams
 from spinta.core.enums import Action, action_from_op
 from spinta.core.ufuncs import asttoexpr
 from spinta.exceptions import RequiredField
 from spinta.formats.components import Format
 from spinta.renderer import render
-from spinta.types.datatype import Array, BackRef, DataType, Denorm, ExternalRef, File, Inherit, Object, Ref
+from spinta.types.datatype import Array, BackRef, DataType, Denorm, ExternalRef, File, Inherit, Integer, Object, Ref
 from spinta.urlparams import get_model_by_name
 from spinta.utils.aiotools import agroupby, aiter, alist, aslice
 from spinta.utils.data import take
@@ -355,6 +356,13 @@ def _log_write(
     accesslog.request(**message)
 
 
+def _pk_value(model: Model, pk: str):
+    # The URL gives the id as a string. An explicit integer `_id` is compared as an integer.
+    if model.id_prop is not None and is_custom_id_prop(model.id_prop) and isinstance(model.id_prop.dtype, Integer):
+        return model.id_prop.dtype.load(pk)
+    return pk
+
+
 def _add_where(params: UrlParams, payload: dict):
     if "_where" in payload:
         if isinstance(payload, str):
@@ -371,7 +379,7 @@ def _add_where(params: UrlParams, payload: dict):
                 "name": "eq",
                 "args": [
                     {"name": "bind", "args": ["_id"]},
-                    params.pk,
+                    _pk_value(params.model, params.pk),
                 ],
             },
         }

@@ -5,6 +5,7 @@ from typer import echo
 
 import spinta
 from spinta.cli.helpers.sync.api_helpers import get_base_path_and_headers
+from spinta.cli.helpers.sync.controllers.agreement import sync_agreements
 from spinta.cli.helpers.sync.controllers.data_service import get_data_service_children_dataset_ids
 from spinta.cli.helpers.sync.controllers.synchronization.connection import connection_check
 from spinta.cli.helpers.sync.controllers.synchronization.manifest_catalog_to_agent import (
@@ -55,6 +56,7 @@ def sync(ctx: TyperContext) -> None:
     validate_credentials(credentials)
     base_path, headers = get_base_path_and_headers(credentials)
     validate_connection(base_path, headers)
+    sync_agreements(base_path, headers)
     echo(f"Spinta {spinta.__version__} is alive.")
     return
 

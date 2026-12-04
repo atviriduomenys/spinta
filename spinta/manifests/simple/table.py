@@ -22,6 +22,7 @@ from spinta.manifests.simple.helpers import row_order, simple_rows
 from spinta.manifests.simple.schema import document_columns
 from spinta.manifests.simple.types import MANIFEST_TYPE, SPINTA_KEY, SimpleManifest
 from spinta.manifests.tabular.constants import DATASET
+from spinta.spyna import unparse
 from spinta.utils.enums import find_enum_by_name
 
 Key = tuple[str, str]
@@ -94,6 +95,8 @@ def table_rows(
                 rows.append(_row({}))
         values = dict(zip(columns, cells))
         if key is not None and key[0] in _SOURCE_TYPES and not source:
+            if key[0] == "enum":
+                _keep_enum_value(values)
             for cell in _SOURCE_CELLS[key[0]]:
                 values[cell] = ""
         if key is not None and key[0] == "model" and _hides_a_key(key, values.get("ref"), hidden):
@@ -104,6 +107,16 @@ def table_rows(
             rows.append(_row(extra))
         previous = key[0] if key is not None else None
     return rows
+
+
+def _keep_enum_value(values: dict[str, Any]) -> None:
+    """Move the value of an enum item to its `prepare`, before its `source` is blanked (`copy --no-source`).
+
+    The source of an enum item is its value. An item that has only a source keeps its value as a string literal in
+    `prepare`, so it is not lost. The reader keys an item without a source by its `prepare`, so the key stays too.
+    """
+    if values.get("source") and not values.get("prepare"):
+        values["prepare"] = unparse(values["source"])
 
 
 def _row(values: Mapping[str, Any]) -> dict[str, Any]:

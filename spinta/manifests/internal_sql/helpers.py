@@ -10,6 +10,7 @@ from sqlalchemy_utils import UUIDType
 from spinta import commands
 from spinta.backends import Backend
 from spinta.backends.constants import BackendOrigin
+from spinta.backends.helpers import is_custom_id_prop
 from spinta.components import Base, Config, Context, EntryId, MetaData, Model, Namespace, Property
 from spinta.core.enums import Access, Action
 from spinta.core.ufuncs import Expr, NoOp
@@ -799,6 +800,7 @@ def _dataset_to_sql(
             "mpath": new_mpath,
             "dim": "dataset",
             "name": dataset.name,
+            "type": "" if dataset.dataset_type in (None, "", "dataset") else dataset.dataset_type,
             "dataset": dataset.name,
             "level": dataset.level,
             "access": dataset.given.access,
@@ -1037,7 +1039,8 @@ def _property_to_sql(
     path: str = None,
     mpath: str = None,
 ) -> Iterator[InternalManifestRow]:
-    if prop.name.startswith("_"):
+    # Reserved properties are not stored, except explicit `_id` with its own type, it is the primary key.
+    if prop.name.startswith("_") and not is_custom_id_prop(prop):
         return
 
     if prop.access and prop.access < access:

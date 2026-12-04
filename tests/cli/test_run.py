@@ -294,6 +294,151 @@ def test_custom_scope_caps_user_filter_sqlite(context: Context, rc: RawConfig, t
     assert listdata(resp, "name") == ["Vilnius"]
 
 
+def _create_row_scope_app(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite, model: str = "City"):
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable(f"""
+    d | r | b | m | property      | type   | ref | source       | prepare           | access
+    example                       |        |     |              |                   |
+      | resource                  | sql    |     |              |                   |
+      |   |   | {model}           |        |     | CITY         |                   |
+                                  | scope  | ltu |              | country_code='lt' |
+                                  | scope  | lv  |              | country_code='lv' |
+      |   |   |   | name          | string |     | NAME         |                   | open
+      |   |   |   | country_code  | string |     | COUNTRY_CODE |                   | open
+    """),
+    )
+
+    sqlite.init(
+        {
+            "CITY": [
+                sa.Column("NAME", sa.Text),
+                sa.Column("COUNTRY_CODE", sa.Text),
+            ],
+        }
+    )
+    sqlite.write(
+        "CITY",
+        [
+            {"NAME": "Vilnius", "COUNTRY_CODE": "lt"},
+            {"NAME": "Riga", "COUNTRY_CODE": "lv"},
+            {"NAME": "Tallinn", "COUNTRY_CODE": "ee"},
+        ],
+    )
+
+    return create_client(rc, tmp_path, sqlite)
+
+
+def test_row_scope_filters_every_read_sqlite(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    app = _create_row_scope_app(context, rc, tmp_path, sqlite)
+    app.authorize(["uapi:/example/City/@ltu/:getall", "uapi:/example/City/@ltu/:search"])
+
+    # No `@ltu` in the URL, the token's row scope filters the read.
+    resp = app.get("/example/City")
+    assert resp.status_code == 200
+    assert listdata(resp, "name") == ["Vilnius"]
+
+    # Contradicting user filter: empty result, not other rows.
+    resp = app.get('/example/City?country_code="lv"')
+    assert resp.status_code == 200
+    assert listdata(resp, "name") == []
+
+    # Compatible user filter narrows within the row scope.
+    resp = app.get('/example/City?name="Vilnius"')
+    assert resp.status_code == 200
+    assert listdata(resp, "name") == ["Vilnius"]
+
+    # URL custom scope is combined with the row scope (AND).
+    resp = app.get("/example/City/@lv")
+    assert resp.status_code == 200
+    assert listdata(resp, "name") == []
+
+
+def test_row_scope_with_long_model_name_is_not_shortened(
+    context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite
+):
+    # Scope names longer than `scope_max_length` are shortened with a hash, the row scope must not be.
+    model = "CityWithAVeryLongNameForRowScopeTesting"
+    app = _create_row_scope_app(context, rc, tmp_path, sqlite, model=model)
+    app.authorize([f"uapi:/example/{model}/@ltu/:getall"])
+
+    resp = app.get(f"/example/{model}")
+    assert resp.status_code == 200
+    assert listdata(resp, "name") == ["Vilnius"]
+
+
+def test_row_scope_replaces_model_level_grant(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    app = _create_row_scope_app(context, rc, tmp_path, sqlite)
+    app.authorize(["uapi:/example/City/:getall", "uapi:/example/City/@ltu/:getall"])
+
+    # Model-level grant does not bypass the row scope.
+    resp = app.get("/example/City")
+    assert resp.status_code == 200
+    assert listdata(resp, "name") == ["Vilnius"]
+
+
+def test_row_scope_is_read_only(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    app = _create_row_scope_app(context, rc, tmp_path, sqlite)
+    app.authorize(["uapi:/example/City/@ltu/:getall"])
+
+    # Single object access is not granted by a row scope, it could return rows outside the filter.
+    app.authorize(["uapi:/example/City/:getall"], strict_set=True)
+    riga_id = next(row["_id"] for row in app.get("/example/City").json()["_data"] if row["name"] == "Riga")
+
+    app.authorize(["uapi:/example/City/@ltu/:getall"], strict_set=True)
+    resp = app.get(f"/example/City/{riga_id}")
+    assert resp.status_code == 403
+
+
+def test_row_scope_without_read_action_grants_nothing(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    app = _create_row_scope_app(context, rc, tmp_path, sqlite)
+    app.authorize(["uapi:/example/City/@ltu/:getone"])
+
+    resp = app.get("/example/City")
+    assert resp.status_code == 403
+
+
+def test_two_row_scopes_on_one_model_are_rejected(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    app = _create_row_scope_app(context, rc, tmp_path, sqlite)
+    app.authorize(["uapi:/example/City/@ltu/:getall", "uapi:/example/City/@lv/:getall"])
+
+    resp = app.get("/example/City")
+    assert resp.status_code == 403
+
+
+def test_row_scope_name_shared_with_property_is_not_a_row_scope(
+    context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite
+):
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable("""
+    d | r | b | m | property      | type   | ref | source       | prepare           | access
+    example                       |        |     |              |                   |
+      | resource                  | sql    |     |              |                   |
+      |   |   | City              |        |     | CITY         |                   |
+                                  | scope  | name |            | country_code='lt' |
+      |   |   |   | name          | string |     | NAME         |                   | open
+      |   |   |   | country_code  | string |     | COUNTRY_CODE |                   | open
+    """),
+    )
+    sqlite.init({"CITY": [sa.Column("NAME", sa.Text), sa.Column("COUNTRY_CODE", sa.Text)]})
+    sqlite.write(
+        "CITY",
+        [
+            {"NAME": "Vilnius", "COUNTRY_CODE": "lt"},
+            {"NAME": "Riga", "COUNTRY_CODE": "lv"},
+        ],
+    )
+
+    app = create_client(rc, tmp_path, sqlite)
+    # `@name` refers to the property here, so it does not filter the model.
+    app.authorize(["uapi:/example/City/@name/:getall"])
+    resp = app.get("/example/City")
+    assert resp.status_code == 403
+
+
 def test_no_scope_returns_all_data(context: Context, rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
     create_tabular_manifest(
         context,

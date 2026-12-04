@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import array_agg
 from sqlalchemy.sql.functions import Function
 
-from spinta.backends import get_property_base_model
+from spinta.backends import get_property_base_model, get_technical_base
 from spinta.backends.constants import TableType
 from spinta.components import Model, Property
 from spinta.core.ufuncs import Expr
@@ -109,7 +109,7 @@ class PgQueryBuilder(QueryBuilder):
             lrkey = self.backend.get_column(ltable, fpr.left.prop)
 
             rmodel = fpr.right.prop.model if not isinstance(fpr.right, Denorm) else fpr.right.rel_prop.model
-            if rmodel.base:
+            if get_technical_base(rmodel):
                 rtable = self.get_joined_base_table(rmodel, prop.right.prop.basename, from_Fk=True)
             else:
                 rtable = self.backend.get_table(rmodel).alias()

@@ -96,9 +96,40 @@ def _prepare_value(prop: Property, value: T) -> T | list[T]:
     return prepare_enum_value(prop, value)
 
 
+def _has_constant_value(prop: Property) -> bool:
+    """Whether `prop` takes its value from a literal `prepare`, not from a column.
+
+    `select` returns such a literal for the property (see `select(Property)`), so
+    filters must compare against the same literal. There is no column to compare.
+    """
+    external = prop.external
+    return (
+        external is not None
+        and not isinstance(external, list)
+        and external.prepare is not NA
+        and not isinstance(external.prepare, Expr)
+        and not isinstance(prop.dtype, Ref)
+    )
+
+
+def _compare_constant(env: SqlQueryBuilder, op: str, prop: Property, value: Any):
+    constant = sa.literal(prop.external.prepare)
+    if isinstance(value, list) and op in ("eq", "ne"):
+        values = list(flatten(_prepare_value(prop, v) for v in value))
+        if op == "eq":
+            return constant.in_(values)
+        return ~constant.in_(values)
+    if isinstance(value, list):
+        # Same as for columns: list values are only supported by `eq` and `ne`.
+        return env.call(op, prop.dtype, value)
+    return _sa_compare(op, constant, _prepare_value(prop, value))
+
+
 @ufunc.resolver(SqlQueryBuilder, Bind, object, names=COMPARE)
 def compare(env: SqlQueryBuilder, op: str, field: Bind, value: Any):
     prop = env.resolve_property(field)
+    if _has_constant_value(prop):
+        return _compare_constant(env, op, prop, value)
     value = _prepare_value(prop, value)
     return env.call(op, prop.dtype, value)
 
@@ -106,14 +137,34 @@ def compare(env: SqlQueryBuilder, op: str, field: Bind, value: Any):
 @ufunc.resolver(SqlQueryBuilder, GetAttr, object, names=COMPARE)
 def compare(env: SqlQueryBuilder, op: str, attr: GetAttr, value: Any):
     resolved = env.resolve_property(attr)
+    if isinstance(resolved, Property):
+        # Ref sub-properties (`admin_unit.code`) are plain properties of the
+        # model, compare them the same way as `Bind` fields.
+        if _has_constant_value(resolved):
+            return _compare_constant(env, op, resolved, value)
+        value = _prepare_value(resolved, value)
+        return env.call(op, resolved.dtype, value)
     return env.call(op, resolved, value)
 
 
 @ufunc.resolver(SqlQueryBuilder, Bind, list, names=COMPARE)
 def compare(env: SqlQueryBuilder, op: str, field: Bind, value: list[Any]):
     prop = env.resolve_property(field)
+    if _has_constant_value(prop):
+        return _compare_constant(env, op, prop, value)
     value = list(flatten(_prepare_value(prop, v) for v in value))
     return env.call(op, prop.dtype, value)
+
+
+@ufunc.resolver(SqlQueryBuilder, GetAttr, list, names=COMPARE)
+def compare(env: SqlQueryBuilder, op: str, attr: GetAttr, value: list[Any]):
+    resolved = env.resolve_property(attr)
+    if isinstance(resolved, Property):
+        if _has_constant_value(resolved):
+            return _compare_constant(env, op, resolved, value)
+        value = list(flatten(_prepare_value(resolved, v) for v in value))
+        return env.call(op, resolved.dtype, value)
+    return env.call(op, resolved, value)
 
 
 @ufunc.resolver(SqlQueryBuilder, ForeignProperty, object, names=COMPARE)
@@ -167,6 +218,26 @@ def compare(
 @ufunc.resolver(SqlQueryBuilder, Function, object, names=COMPARE)
 def compare(env: SqlQueryBuilder, op: str, func: Function, value: Any):
     return _sa_compare(op, func, value)
+
+
+@ufunc.resolver(SqlQueryBuilder, ReservedProperty, object, names=COMPARE)
+def compare(env: SqlQueryBuilder, op: str, reserved: ReservedProperty, value: Any):
+    # `ref._id` (for example `apskritis._id=10`) is the ref's own stored key, the same
+    # value `select` returns as `_id` of the ref. It is compared against the ref's
+    # source column, there is no join to the referenced model.
+    dtype = reserved.dtype
+    if type(dtype) is not Ref or reserved.param != "_id":
+        raise NotImplementedFeature(feature=f"Ability to filter by {dtype.prop.place}.{reserved.param}")
+    if not (dtype.prop.external and dtype.prop.external.name):
+        raise NotImplementedFeature(feature=f"Ability to filter by {dtype.prop.place}._id without source")
+    column = env.backend.get_column(env.table, dtype.prop)
+    if isinstance(value, list) and op in ("eq", "ne"):
+        values = [prepare_temporal_value(column, v) for v in value]
+        return column.in_(values) if op == "eq" else ~column.in_(values)
+    if isinstance(value, list):
+        # Same as for columns: list values are only supported by `eq` and `ne`.
+        raise NotImplementedFeature(feature=f"Ability to use {op!r} with a list value on {dtype.prop.place}._id")
+    return _sa_compare(op, column, value)
 
 
 @ufunc.resolver(SqlQueryBuilder, DataType, list)
@@ -905,4 +976,4 @@ def select(
 
 @ufunc.resolver(SqlQueryBuilder, object)
 def _group_array(env: SqlQueryBuilder, columns: Any):
-    raise NotImplementedFeature(env.backend, feature="Ability to group arrays using default `sql` type")
+    raise NotImplementedFeature(feature="Ability to group arrays using default `sql` type")

@@ -2431,3 +2431,46 @@ def test_copy_model_option_with_an_unknown_model_is_an_error(context: Context, r
 
     assert isinstance(result.exception, ValueError)
     assert not (tmp_path / "out.jsonld").exists()
+
+
+def test_copy_no_source_keeps_the_value_of_source_only_enum_items(context: Context, rc, cli, tmp_path):
+    # The source of an enum item without `prepare` is its value, `--no-source` keeps it as `prepare`.
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable("""
+    d | r | b | m | property | type   | ref  | source | prepare | access
+    datasets/gov/example     |        |      |        |         |
+      |   |   | Unit         |        |      |        |         |
+      |   |   |   | level    | string |      | tipas  |         | open
+                             | enum   |      | apskritis |     | open
+                             |        |      | savivaldybe |   | open
+    """),
+    )
+
+    cli.invoke(
+        rc,
+        [
+            "copy",
+            "--no-source",
+            "--access",
+            "open",
+            "-o",
+            tmp_path / "result.csv",
+            tmp_path / "manifest.csv",
+        ],
+    )
+
+    manifest = load_manifest(rc, tmp_path / "result.csv")
+    assert (
+        manifest
+        == """
+    d | r | b | m | property | type   | ref | source | prepare       | access
+    datasets/gov/example     |        |     |        |               |
+                             |        |     |        |               |
+      |   |   | Unit         |        |     |        |               |
+      |   |   |   | level    | string |     |        |               | open
+                             | enum   |     |        | 'apskritis'   | open
+                             |        |     |        | 'savivaldybe' | open
+    """
+    )

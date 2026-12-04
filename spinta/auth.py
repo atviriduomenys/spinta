@@ -58,6 +58,7 @@ from spinta.exceptions import (
     NoScopesForNamespaces,
     NoTokenValidationKey,
     RequiredConfigParam,
+    TooManyRowLevelScopes,
 )
 from spinta.utils import passwords
 from spinta.utils.config import get_clients_path, get_helpers_path, get_id_path, get_keymap_path
@@ -982,6 +983,40 @@ def get_clients_list(path: pathlib.Path) -> list:
     return ids
 
 
+#: Actions granted by a row-level scope. Row-level access is read-only.
+ROW_SCOPE_ACTIONS = (Action.GETALL, Action.SEARCH)
+
+
+def get_row_scope_name(context: Context, model: Model, scope, action: Action) -> str:
+    """Return UDTS name of a row-level scope, e.g. `uapi:/ns/Model/@vilnius/:getall`.
+
+    The name is never shortened (no `scope_max_length`): shortening replaces the `@name` part
+    with a hash, so the token scope written by the client would never match.
+    """
+    config: Config = context.get("config")
+    return name_to_scope(
+        "{prefix}{name}/:{action}",
+        f"{model.model_type()}/@{scope.name}",
+        maxlen=None,
+        params={"prefix": config.scope_prefix_udts, "action": action.value},
+        is_udts=True,
+    )
+
+
+def get_token_row_scope(context: Context, token, model: Model) -> list:
+    """Return row-level scopes of `model` that given token carries."""
+    if not isinstance(token, Token) or not model.scopes:
+        return []
+    token_scopes = set(scope_to_list(token.get_scope()))
+    return [
+        scope
+        for scope in model.scopes.values()
+        # `Model/@name/:action` is a property scope when `name` is a property, so it is never a row-level scope.
+        if scope.name not in model.properties
+        and any(get_row_scope_name(context, model, scope, act) in token_scopes for act in ROW_SCOPE_ACTIONS)
+    ]
+
+
 def authorized(
     context: Context,
     node: Namespace | Model | Property,
@@ -1008,6 +1043,18 @@ def authorized(
         else:
             return False
 
+    if not isinstance(action, list | tuple):
+        action = [action]
+
+    # A token with a row-level scope for the model reaches the model only through that scope.
+    model = node if isinstance(node, Model) else node.model if isinstance(node, Property) else None
+    row_scopes = get_token_row_scope(context, token, model) if model is not None else []
+    if len(row_scopes) > 1:
+        if throw:
+            raise TooManyRowLevelScopes(model=model.name, scopes=", ".join(s.name for s in row_scopes))
+        return False
+    row_scope = row_scopes[0] if row_scopes else None
+
     # Add explicit node scope
     scopes = [node]
 
@@ -1032,12 +1079,22 @@ def authorized(
         scopes.extend(ns.parents())
 
     # Build scope names.
-    scope_formatter = scope_formatter or config.scope_formatter
-    if not isinstance(action, list | tuple):
-        action = [action]
-    scopes = [
-        scope_formatter(context, scope, act, is_udts) for act in action for scope in scopes for is_udts in [False, True]
-    ]
+    if row_scope is not None:
+        scopes = [get_row_scope_name(context, model, row_scope, act) for act in action if act in ROW_SCOPE_ACTIONS]
+        if not scopes:
+            if throw:
+                raise InsufficientScopeError(
+                    description=f"Row-level scope {row_scope.name!r} grants only read actions."
+                )
+            return False
+    else:
+        scope_formatter = scope_formatter or config.scope_formatter
+        scopes = [
+            scope_formatter(context, scope, act, is_udts)
+            for act in action
+            for scope in scopes
+            for is_udts in [False, True]
+        ]
     # Check if client has at least one of required scopes.
     if throw:
         is_token_valid = token.check_scope(scopes)

@@ -9,6 +9,7 @@ from spinta import commands
 from spinta.backends.constants import TableType
 from spinta.backends.helpers import get_table_identifier
 from spinta.backends.postgresql.helpers.name import get_pg_column_name
+from spinta.backends.postgresql.helpers.type import get_model_id_column_type
 from spinta.components import Context, Model
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 def get_changes_table(context: Context, backend: PostgreSQL, model: Model):
     table_identifier = get_table_identifier(model, TableType.CHANGELOG)
     pkey_type = commands.get_primary_key_type(context, backend)
+    id_type = get_model_id_column_type(context, backend, model)
     table = sa.Table(
         table_identifier.pg_table_name,
         backend.schema,
@@ -32,7 +34,7 @@ def get_changes_table(context: Context, backend: PostgreSQL, model: Model):
         sa.Column(get_pg_column_name("_id"), BIGINT, primary_key=True, comment="_id"),
         sa.Column(get_pg_column_name("_revision"), sa.String, comment="_revision"),
         sa.Column(get_pg_column_name("_txn"), pkey_type, index=True, comment="_txn"),
-        sa.Column(get_pg_column_name("_rid"), pkey_type, comment="_rid"),  # reference to main table
+        sa.Column(get_pg_column_name("_rid"), id_type, comment="_rid"),  # reference to main table
         sa.Column(get_pg_column_name("datetime"), sa.DateTime, comment="datetime"),
         # FIXME: Change `action` to `_op` for consistency.
         sa.Column(get_pg_column_name("action"), sa.String(8), comment="action"),  # insert, update, delete

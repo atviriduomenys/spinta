@@ -1,9 +1,11 @@
 from typing import Any, overload
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from spinta import commands
+from spinta.backends import get_internal_base
 from spinta.backends.constants import TableType
 from spinta.backends.helpers import get_table_identifier
 from spinta.backends.postgresql.components import PostgreSQL
@@ -12,8 +14,9 @@ from spinta.backends.postgresql.helpers import get_column_name
 from spinta.backends.postgresql.helpers.changes import get_changes_table
 from spinta.backends.postgresql.helpers.name import get_pg_column_name
 from spinta.backends.postgresql.helpers.redirect import get_redirect_table
-from spinta.backends.postgresql.helpers.type import get_column_type
+from spinta.backends.postgresql.helpers.type import get_column_type, get_model_id_column_type, has_custom_id
 from spinta.components import Context, Model
+from spinta.exceptions import ReservedPropertyTypeShouldMatchBaseId
 from spinta.manifests.components import Manifest
 from spinta.types.datatype import DataType, PrimaryKey, Ref
 
@@ -43,7 +46,10 @@ def prepare(context: Context, backend: PostgreSQL, model: Model, ignore_duplicat
 
         column: list[Any] | Any | None = commands.prepare(context, backend, prop, **kwargs)
 
-        if isinstance(column, list):
+        if prop is model.id_prop and has_custom_id(model) and column is not None:
+            # Explicit `_id` is the primary key, with the type given in the manifest.
+            columns.extend(_get_id_key_columns(context, backend, model, column.type))
+        elif isinstance(column, list):
             columns.extend(column)
         elif column is not None:
             columns.append(column)
@@ -129,19 +135,38 @@ def get_primary_key_type(context: Context, backend: PostgreSQL):
     return UUID()
 
 
-@overload
-@commands.prepare.register(Context, PostgreSQL, PrimaryKey)
-def prepare(context: Context, backend: PostgreSQL, dtype: PrimaryKey, **kwargs):
-    pkey_type = commands.get_primary_key_type(context, backend)
-    base = dtype.prop.model.base
+def _get_id_key_columns(
+    context: Context, backend: PostgreSQL, model: Model, column_type: Any
+) -> list[sa.Column | sa.Constraint]:
     column_name = get_pg_column_name("_id")
-    if base and commands.identifiable(base):
+    base = get_internal_base(model)
+    if base is not None:
+        # Inherited row has the same `_id` as the base row, so the types must match.
+        base_type = get_model_id_column_type(context, backend, base.parent)
+        if _compile_type(column_type) != _compile_type(base_type):
+            raise ReservedPropertyTypeShouldMatchBaseId(
+                model=model.name,
+                model_type=_compile_type(column_type),
+                base_model=base.parent.name,
+                base_type=_compile_type(base_type),
+            )
         ref_table_identifier = get_table_identifier(base.parent)
         return [
-            sa.Column(column_name, pkey_type, primary_key=True, comment="_id"),
+            sa.Column(column_name, column_type, primary_key=True, comment="_id"),
             sa.ForeignKeyConstraint(
                 [column_name],
                 [f"{ref_table_identifier.pg_qualified_name}._id"],
             ),
         ]
-    return sa.Column(column_name, pkey_type, primary_key=True, comment="_id")
+    return [sa.Column(column_name, column_type, primary_key=True, comment="_id")]
+
+
+def _compile_type(column_type: Any) -> str:
+    return str(column_type.compile(dialect=postgresql.dialect()))
+
+
+@overload
+@commands.prepare.register(Context, PostgreSQL, PrimaryKey)
+def prepare(context: Context, backend: PostgreSQL, dtype: PrimaryKey, **kwargs):
+    pkey_type = commands.get_primary_key_type(context, backend)
+    return _get_id_key_columns(context, backend, dtype.prop.model, pkey_type)

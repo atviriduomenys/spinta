@@ -3,7 +3,7 @@ from sqlalchemy.engine.reflection import Inspector
 
 import spinta.backends.postgresql.helpers.migrate.actions as ma
 from spinta import commands
-from spinta.backends import Backend
+from spinta.backends import Backend, get_internal_base
 from spinta.backends.constants import TableType
 from spinta.backends.helpers import TableIdentifier
 from spinta.backends.postgresql.components import PostgreSQL
@@ -470,8 +470,9 @@ def _handle_model_foreign_key_constraints(
         (constraint for constraint in foreign_keys if constraint.get("constrained_columns") == ["_id"]), None
     )
 
-    if model.base and commands.identifiable(model.base):
-        referent_table_identifier = rename.to_old_table(model.base.parent)
+    base = get_internal_base(model)
+    if base is not None:
+        referent_table_identifier = rename.to_old_table(base.parent)
         referent_table_identifier = revalidate_table_identifier(referent_table_identifier, inspector)
         referent_table = referent_table_identifier.pg_table_name
         referent_schema = referent_table_identifier.pg_schema_name

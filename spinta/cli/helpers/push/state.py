@@ -93,8 +93,9 @@ def check_push_state(context: Context, rows: Iterable[PushRow], metadata: sa.Met
             table = metadata.tables[model_type]
 
             query = sa.select([table.c.id, table.c.revision, table.c.checksum])
+            # State table stores ids as text, while `_id` may be an int.
             saved_rows = {
-                state[table.c.id]: Saved(
+                str(state[table.c.id]): Saved(
                     state[table.c.revision],
                     state[table.c.checksum],
                 )
@@ -103,7 +104,7 @@ def check_push_state(context: Context, rows: Iterable[PushRow], metadata: sa.Met
 
         for row in group:
             if row.send and not row.error and row.op != "delete":
-                _id = row.data["_id"]
+                _id = str(row.data["_id"])
                 row.checksum = get_data_checksum(row.data, row.model)
                 saved = saved_rows.get(_id)
                 if saved is None:
@@ -153,9 +154,9 @@ def save_push_state(
             data = None
 
         if "_id" in row.data:
-            _id = row.data["_id"]
+            _id = str(row.data["_id"])
         else:
-            _id = spyna.parse(row.data["_where"])["args"][1]
+            _id = str(spyna.parse(row.data["_where"])["args"][1])
 
         if row.op == "delete" and not row.error:
             conn.execute(table.delete().where(table.c.id == _id))

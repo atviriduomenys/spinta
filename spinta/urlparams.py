@@ -6,6 +6,7 @@ from typing import Any
 from starlette.requests import Request
 
 from spinta import commands, exceptions, spyna
+from spinta.auth import get_token_row_scope
 from spinta.commands import is_object_id, prepare
 from spinta.components import (
     Config,
@@ -40,6 +41,8 @@ def prepare(context: Context, params: UrlParams, version: Version, request: Requ
     prepare_urlparams(context, params, request)
     params.head = request.method == "HEAD"
     params.action = get_action(params, request)
+    # Applied after the action is known, so a token's row-level filter does not turn `getall` into `search`.
+    _apply_row_scope(context, params)
     return params
 
 
@@ -446,7 +449,27 @@ def _apply_custom_scope(params: UrlParams) -> None:
     scope = get_active_custom_scope(params.model, params)
     if scope is None:
         return
+    _apply_scope(params, scope)
 
+
+def _apply_row_scope(context: Context, params: UrlParams) -> None:
+    # A row-level scope carried by the token filters every read of the model,
+    # the client does not need to put `@name` into the URL.
+    if not isinstance(params.model, Model) or not context.has("auth.token"):
+        return
+    row_scopes = get_token_row_scope(context, context.get("auth.token"), params.model)
+    if len(row_scopes) > 1:
+        raise exceptions.TooManyRowLevelScopes(
+            model=params.model.name,
+            scopes=", ".join(scope.name for scope in row_scopes),
+        )
+    # Same scope in the URL is already applied.
+    if not row_scopes or row_scopes[0].name == params.custom_scope:
+        return
+    _apply_scope(params, row_scopes[0])
+
+
+def _apply_scope(params: UrlParams, scope) -> None:
     select_args, filter_exprs = _extract_scope_parts(scope.prepare)
 
     if select_args is not None:

@@ -24,13 +24,14 @@ from spinta.backends.helpers import (
     get_select_prop_names,
     get_select_tree,
     is_accessible_by_equals_sign,
+    is_custom_id_prop,
     prepare_response,
     select_keys,
     select_model_props,
     select_props,
 )
 from spinta.commands import gen_object_id, is_object_id, load_operator_value, prepare
-from spinta.components import Context, DataItem, Model, Namespace, Node, Property, UrlParams, page_in_data
+from spinta.components import Base, Context, DataItem, Model, Namespace, Node, Property, UrlParams, page_in_data
 from spinta.core.enums import Action
 from spinta.core.ufuncs import asttoexpr
 from spinta.exceptions import (
@@ -221,6 +222,14 @@ def simple_data_check(
     backend: Backend,
 ) -> None:
     simple_model_properties_check(context, data, model, backend)
+    # Explicit `_id` has its own type, `_id` can not be generated for it, so it must be given.
+    if (
+        data.action in (Action.INSERT, Action.UPSERT)
+        and model.id_prop is not None
+        and is_custom_id_prop(model.id_prop)
+        and data.given.get("_id", NA) is NA
+    ):
+        raise RequiredProperty(model.id_prop)
 
 
 @commands.simple_data_check.register(Context, DataItem, Property, Backend)
@@ -473,7 +482,8 @@ def complex_model_properties_check(
     data: DataItem,
 ) -> None:
     base_data = {}
-    if model.base and any(isinstance(prop.dtype, Inherit) for prop in model.properties.values()):
+    base = get_technical_base(model)
+    if base and any(isinstance(prop.dtype, Inherit) for prop in model.properties.values()):
         id_ = data.given.get("_id", None)
         if id_ is not None:
             where = {
@@ -484,7 +494,7 @@ def complex_model_properties_check(
                 ],
             }
             query = asttoexpr(where)
-            result = commands.getall(context, model.base.parent, backend, query=query)
+            result = commands.getall(context, base.parent, backend, query=query)
             for row in result:
                 base_data = row
                 break
@@ -1584,11 +1594,41 @@ def prepare_dtype_for_response(
     return value
 
 
+def is_technical_model(model: Model) -> bool:
+    """Whether a model is in a `dataset` (or in a dataset without a type), which provides technical metadata.
+
+    Models of `vocabulary` and `registry` datasets only give semantics, they do not define `_id` types and are not
+    used as bases for internal storage.
+    """
+    dataset = model.external.dataset if model.external else None
+    if dataset is None:
+        return True
+    return (getattr(dataset, "dataset_type", None) or "dataset") == "dataset"
+
+
+def get_technical_base(model: Model) -> Base | None:
+    """The base of a model, if the base is a model of a technical dataset, see `is_technical_model`."""
+    base = model.base
+    if base is None or not isinstance(base.parent, Model) or not is_technical_model(base.parent):
+        return None
+    return base
+
+
+def get_internal_base(model: Model) -> Base | None:
+    """The base whose table and `_id` type the internal storage of a model follows.
+
+    The base must be a technical base and identifiable, the child `_id` is a foreign key to the base `_id`.
+    """
+    base = get_technical_base(model)
+    if base is not None and commands.identifiable(base):
+        return base
+    return None
+
+
 def get_property_base_model(model: Model, name: str):
-    model = model
     base_model = None
-    while model.base and model.base.parent:
-        model = model.base.parent
+    while (base := get_technical_base(model)) is not None:
+        model = base.parent
         if name in model.properties and not isinstance(model.properties[name].dtype, Inherit):
             base_model = model
             break
