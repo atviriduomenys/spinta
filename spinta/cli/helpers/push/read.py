@@ -1,4 +1,3 @@
-from collections.abc import Iterator
 import logging
 from collections.abc import Generator
 from contextlib import nullcontext

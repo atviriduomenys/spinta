@@ -2,10 +2,9 @@ import itertools
 import json
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from copy import copy
 from typing import Any
-from typing import Any, Iterable
 
 import pprintpp
 import requests
@@ -78,12 +77,12 @@ def prepare_rows_with_errors(
 
         if result.status_code == 404:
             # Was deleted on both - local and target servers
-            if not data:
+            if pending_delete:
                 conn.execute(table.delete().where(table.c.id == _id))
                 yield PushRow(model, {"_type": type}, send=False)
             # Need to push again
             else:
-                yield PushRow(model, data, checksum=checksum, saved=True, op="insert", error=True)
+                yield PushRow(model, data, checksum=checksum, saved=True, op=PushOperation.INSERT, error=True)
 
         elif result.ok and not result.ignored:
             resp = result.data
@@ -101,15 +100,6 @@ def prepare_rows_with_errors(
             else:
                 data["_revision"] = resp["_revision"]
                 yield PushRow(model, data, checksum=checksum, saved=True, op=PushOperation.PATCH, error=True)
-
-        elif status_code == 404:
-            # Was deleted on both - local and target servers
-            if pending_delete:
-                conn.execute(table.delete().where((table.c.id == _id)))
-                yield PushRow(model, {"_type": type}, send=False)
-            # Need to push again
-            else:
-                yield PushRow(model, data, checksum=checksum, saved=True, op=PushOperation.INSERT, error=True)
 
 
 def prepare_rows_for_deletion(

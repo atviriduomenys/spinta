@@ -14,38 +14,28 @@ from pprintpp import pformat
 from requests import PreparedRequest
 from responses import GET, POST, RequestsMock
 
-from spinta import commands
-from spinta.backends.components import Backend
 from spinta import commands, spyna
 from spinta.auth import AdminToken
+from spinta.backends.components import Backend
 from spinta.cli.helpers.data import read_model_data
 from spinta.cli.helpers.errors import ErrorCounter
-from spinta.cli.helpers.push.components import PushRow, State
-from spinta.cli.helpers.push.state import init_push_state, reset_pushed
-from spinta.cli.helpers.push.sync import _build_push_state_sync_url, _fetch_all_model_data
-from spinta.cli.helpers.push.write import (
-    _map_sent_and_recv,
-    _send_and_receive,
-    get_row_for_error,
-    prepare_rows_with_errors,
-    push,
-    send_request,
-)
-from spinta.components import Config, Model
 from spinta.cli.helpers.push.components import PUSH_SESSION_ID, PushOperation, PushRow, State
 from spinta.cli.helpers.push.error import get_rows_with_errors, get_rows_with_errors_counts
 from spinta.cli.helpers.push.read import read_rows
 from spinta.cli.helpers.push.state import consume_unchanged_rows, init_push_state, reset_pushed
+from spinta.cli.helpers.push.sync import _build_push_state_sync_url, _fetch_all_model_data
 from spinta.cli.helpers.push.utils import get_data_checksum
 from spinta.cli.helpers.push.write import (
     _map_sent_and_recv,
+    _send_and_receive,
     get_row_for_error,
     prepare_rows_for_deletion,
+    prepare_rows_with_errors,
     push_rows,
     send_request,
 )
 from spinta.cli.helpers.store import attach_backends, attach_keymaps
-from spinta.components import PageInfo
+from spinta.components import Config, Model, PageInfo
 from spinta.core.config import RawConfig
 from spinta.core.context import load_commands
 from spinta.core.enums import Mode

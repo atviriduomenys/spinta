@@ -1,6 +1,5 @@
 import datetime
 import json
-from collections.abc import Iterable, Iterator
 
 import sqlalchemy as sa
 

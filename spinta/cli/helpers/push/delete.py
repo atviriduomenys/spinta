@@ -1,5 +1,3 @@
-from collections.abc import Iterable
-
 import sqlalchemy as sa
 import tqdm
 

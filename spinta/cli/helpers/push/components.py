@@ -1,4 +1,3 @@
-from typing import Any, NamedTuple, TypedDict
 import enum
 from collections.abc import Iterator
 from typing import Any, NamedTuple, TypedDict
