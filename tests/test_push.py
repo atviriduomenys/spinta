@@ -15,22 +15,29 @@ from requests import PreparedRequest
 from responses import GET, POST, RequestsMock
 
 from spinta import commands
+from spinta.auth import AdminToken
 from spinta.backends.components import Backend
+from spinta.cli.helpers.data import read_model_data
 from spinta.cli.helpers.errors import ErrorCounter
-from spinta.cli.helpers.push.components import PushRow, State
+from spinta.cli.helpers.push.components import PUSH_SESSION_ID, PushOperation, PushRow, State
+from spinta.cli.helpers.push.error import get_rows_with_errors, get_rows_with_errors_counts
+from spinta.cli.helpers.push.read import read_rows
 from spinta.cli.helpers.push.state import init_push_state, reset_pushed
 from spinta.cli.helpers.push.sync import _build_push_state_sync_url, _fetch_all_model_data
 from spinta.cli.helpers.push.write import (
     _map_sent_and_recv,
     _send_and_receive,
     get_row_for_error,
+    prepare_rows_for_deletion,
     prepare_rows_with_errors,
-    push,
+    push_rows,
     send_request,
 )
-from spinta.components import Config, Model
+from spinta.cli.helpers.store import attach_backends, attach_keymaps
+from spinta.components import Config, Model, PageInfo
 from spinta.core.config import RawConfig
 from spinta.core.context import load_commands
+from spinta.core.enums import Mode
 from spinta.manifests.tabular.helpers import striptable
 from spinta.testing.cli import SpintaCliRunner
 from spinta.testing.client import configure_remote_server, create_rc
@@ -38,6 +45,8 @@ from spinta.testing.data import listdata
 from spinta.testing.datasets import Sqlite, create_sqlite_db
 from spinta.testing.manifest import load_manifest_and_context
 from spinta.testing.tabular import create_tabular_manifest
+
+CHUNK_SIZE = 1000
 
 
 @pytest.fixture(scope="module")
@@ -358,7 +367,7 @@ def test_prepare_rows_with_errors_handles_ignored_404(responses: RequestsMock):
     )
 
     assert len(rows) == 1
-    assert rows[0].op == "insert"
+    assert rows[0].op is PushOperation.INSERT
     assert rows[0].error
     assert error_counter.count == 0
 
@@ -457,6 +466,32 @@ def _matcher(match: dict[str, Any]) -> Callable[..., Any]:
     return _match
 
 
+@pytest.fixture
+def push_source(rc: RawConfig, sqlite: Sqlite):
+    sqlite.init({"cities": [sa.Column("id", sa.Integer, primary_key=True), sa.Column("name", sa.Text)]})
+    sqlite.write("cities", [{"id": number, "name": f"City {number}"} for number in (1, 2, 3)])
+    context, manifest = load_manifest_and_context(
+        rc,
+        f"""
+    d | r | b | m | property | type    | ref | source | prepare          | access
+    example                  |         |     |        |                  |
+      | db                   | sql     |     | {sqlite.dsn} |           |
+      |   |   | City         |         | id  | cities | page(id, size:2) |
+      |   |   |   | id       | integer |     | id     |                  | open
+      |   |   |   | name     | string  |     | name   |                  | open
+        """,
+        mode=Mode.external,
+    )
+    model = commands.get_model(context, manifest, "example/City")
+    with context:
+        context.set("auth.token", AdminToken())
+        store = context.get("store")
+        commands.prepare(context, model.keymap)
+        attach_backends(context, store, manifest)
+        attach_keymaps(context, store)
+        yield context, model, sqlite
+
+
 def test_push_state__create(rc: RawConfig, responses: RequestsMock):
     context, manifest = load_manifest_and_context(
         rc,
@@ -482,7 +517,7 @@ def test_push_state__create(rc: RawConfig, responses: RequestsMock):
                 "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
                 "name": "Vilnius",
             },
-            op="insert",
+            op=PushOperation.INSERT,
         ),
     ]
 
@@ -511,24 +546,25 @@ def test_push_state__create(rc: RawConfig, responses: RequestsMock):
             )
         ],
     )
-
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
     table = state.metadata.tables[model.name]
-    query = sa.select([table.c.id, table.c.revision, table.c.error])
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c.session_id])
     assert list(conn.execute(query)) == [
         (
             "4d741843-4e94-4890-81d9-5af7c5b5989a",
             "f91adeea-3bb8-41b0-8049-ce47c7530bdc",
             False,
+            "76e2ac7f-384b-4e24-bbc0-8494f7822cbc",
         )
     ]
 
@@ -558,7 +594,7 @@ def test_push_state__create_error(rc: RawConfig, responses: RequestsMock):
                 "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
                 "name": "Vilnius",
             },
-            op="insert",
+            op=PushOperation.INSERT,
         )
     ]
 
@@ -566,20 +602,21 @@ def test_push_state__create_error(rc: RawConfig, responses: RequestsMock):
     server = "https://example.com/"
     responses.add(POST, server, status=500, body="ERROR!")
 
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
     table = state.metadata.tables[model.name]
-    query = sa.select([table.c.id, table.c.error])
+    query = sa.select([table.c.id, table.c.error, table.c.session_id])
     assert list(conn.execute(query)) == [
-        ("4d741843-4e94-4890-81d9-5af7c5b5989a", True),
+        ("4d741843-4e94-4890-81d9-5af7c5b5989a", True, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc"),
     ]
 
 
@@ -623,7 +660,7 @@ def test_push_state__update(rc: RawConfig, responses: RequestsMock):
                 "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
                 "name": "Vilnius",
             },
-            op="patch",
+            op=PushOperation.PATCH,
             saved=True,
         ),
     ]
@@ -655,242 +692,21 @@ def test_push_state__update(rc: RawConfig, responses: RequestsMock):
         ],
     )
 
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
-    query = sa.select([table.c.id, table.c.revision, table.c.error])
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c.session_id])
     assert list(conn.execute(query)) == [
-        (
-            "4d741843-4e94-4890-81d9-5af7c5b5989a",
-            rev_after,
-            False,
-        )
+        ("4d741843-4e94-4890-81d9-5af7c5b5989a", rev_after, False, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
     ]
-
-
-@pytest.mark.skip(reason="not implemented yet")
-def test_push_state__update_without_sync(rc: RawConfig, responses: RequestsMock):
-    context, manifest = load_manifest_and_context(
-        rc,
-        """
-    m | property | type   | access
-    City         |        |
-      | name     | string | open
-    """,
-    )
-
-    model = commands.get_model(context, manifest, "City")
-    models = [model]
-
-    state = State(*init_push_state("sqlite://", models))
-    conn = state.engine.connect()
-    context.set("push.state.conn", conn)
-
-    syncronize_time = datetime.datetime.now()
-
-    table = state.metadata.tables[model.name]
-    conn.execute(
-        table.insert().values(
-            id="4d741843-4e94-4890-81d9-5af7c5b5989a",
-            checksum="CHANGED",
-            pushed=datetime.datetime.now(),
-            error=False,
-            synchronize=syncronize_time,
-        )
-    )
-
-    rows = [
-        PushRow(
-            model,
-            {
-                "_type": model.name,
-                "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
-                "name": "Vilnius",
-            },
-        ),
-    ]
-
-    client = requests.Session()
-    server = "https://example.com/"
-    responses.add(
-        POST,
-        server,
-        json={
-            "_data": [
-                {
-                    "_type": model.name,
-                    "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
-                    "name": "Vilnius",
-                }
-            ],
-        },
-        match=[
-            _matcher(
-                {
-                    "_op": "patch",
-                    "_type": model.name,
-                    "_where": "eq(_id, '4d741843-4e94-4890-81d9-5af7c5b5989a')",
-                }
-            )
-        ],
-    )
-
-    push(context, client, server, models, rows, timeout=(5, 300), state=state, syncronize=False)
-
-    query = sa.select([table.c.id, table.c.synchronize])
-    res = list(conn.execute(query))
-
-    assert res[0][1] == syncronize_time
-
-
-@pytest.mark.skip(reason="not implemented yet")
-def test_push_state__update_sync_first_time(rc: RawConfig, responses: RequestsMock):
-    context, manifest = load_manifest_and_context(
-        rc,
-        """
-    m | property | type   | access
-    City         |        |
-      | name     | string | open
-    """,
-    )
-
-    model = commands.get_model(context, manifest, "City")
-    models = [model]
-
-    state = State(*init_push_state("sqlite://", models))
-    conn = state.engine.connect()
-    context.set("push.state.conn", conn)
-
-    table = state.metadata.tables[model.name]
-    conn.execute(
-        table.insert().values(
-            id="4d741843-4e94-4890-81d9-5af7c5b5989a", checksum="CHANGED", pushed=datetime.datetime.now(), error=False
-        )
-    )
-
-    rows = [
-        PushRow(
-            model,
-            {
-                "_type": model.name,
-                "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
-                "name": "Vilnius",
-            },
-        ),
-    ]
-
-    client = requests.Session()
-    server = "https://example.com/"
-    responses.add(
-        POST,
-        server,
-        json={
-            "_data": [
-                {
-                    "_type": model.name,
-                    "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
-                    "name": "Vilnius",
-                }
-            ],
-        },
-        match=[
-            _matcher(
-                {
-                    "_op": "patch",
-                    "_type": model.name,
-                    "_where": "eq(_id, '4d741843-4e94-4890-81d9-5af7c5b5989a')",
-                }
-            )
-        ],
-    )
-
-    push(context, client, server, models, rows, state=state, timeout=(5, 300), syncronize=False)
-
-    query = sa.select([table.c.id, table.c.checksum, table.c.synchronize])
-    res = list(conn.execute(query))
-
-    assert res[0][1] != "CHANGED"
-    assert res[0][2] is not None
-
-
-@pytest.mark.skip(reason="not implemented yet")
-def test_push_state__update_sync(rc: RawConfig, responses: RequestsMock):
-    context, manifest = load_manifest_and_context(
-        rc,
-        """
-    m | property | type   | access
-    City         |        |
-      | name     | string | open
-    """,
-    )
-
-    model = commands.get_model(context, manifest, "City")
-    models = [model]
-
-    state = State(*init_push_state("sqlite://", models))
-    conn = state.engine.connect()
-    context.set("push.state.conn", conn)
-    time_before_sync_push = datetime.datetime.now()
-    table = state.metadata.tables[model.name]
-    conn.execute(
-        table.insert().values(
-            id="4d741843-4e94-4890-81d9-5af7c5b5989a",
-            checksum="CHANGED",
-            pushed=datetime.datetime.now(),
-            error=False,
-            synchronize=time_before_sync_push,
-        )
-    )
-
-    rows = [
-        PushRow(
-            model,
-            {
-                "_type": model.name,
-                "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
-                "name": "Vilnius",
-            },
-        ),
-    ]
-
-    client = requests.Session()
-    server = "https://example.com/"
-    responses.add(
-        POST,
-        server,
-        json={
-            "_data": [
-                {
-                    "_type": model.name,
-                    "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
-                    "name": "Vilnius",
-                }
-            ],
-        },
-        match=[
-            _matcher(
-                {
-                    "_op": "patch",
-                    "_type": model.name,
-                    "_where": "eq(_id, '4d741843-4e94-4890-81d9-5af7c5b5989a')",
-                }
-            )
-        ],
-    )
-
-    push(context, client, server, models, rows, state=state, timeout=(5, 300), syncronize=True)
-
-    query = sa.select([table.c.id, table.c.checksum, table.c.synchronize])
-    res = list(conn.execute(query))
-
-    assert res[0][1] != "CHANGED"
 
 
 def test_push_state__update_error(rc: RawConfig, responses: RequestsMock):
@@ -932,7 +748,7 @@ def test_push_state__update_error(rc: RawConfig, responses: RequestsMock):
                 "_id": "4d741843-4e94-4890-81d9-5af7c5b5989a",
                 "name": "Vilnius",
             },
-            op="patch",
+            op=PushOperation.PATCH,
             saved=True,
         ),
     ]
@@ -941,22 +757,24 @@ def test_push_state__update_error(rc: RawConfig, responses: RequestsMock):
     server = "https://example.com/"
     responses.add(POST, server, status=500, body="ERROR!")
 
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
-    query = sa.select([table.c.id, table.c.revision, table.c.error])
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c.session_id])
     assert list(conn.execute(query)) == [
         (
             "4d741843-4e94-4890-81d9-5af7c5b5989a",
             rev_before,
             True,
+            "76e2ac7f-384b-4e24-bbc0-8494f7822cbc",
         )
     ]
 
@@ -1109,23 +927,170 @@ def test_push_state__delete(rc: RawConfig, responses: RequestsMock):
                 "_type": "City",
                 "_where": "eq(_id, '4d741843-4e94-4890-81d9-5af7c5b5989a')",
             },
-            op="delete",
+            op=PushOperation.DELETE,
             saved=True,
         ),
     ]
 
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
     query = sa.select([table.c.id, table.c.revision, table.c.error])
     assert list(conn.execute(query)) == []
+
+
+@pytest.mark.parametrize("target_status", [200, 404])
+@pytest.mark.parametrize("serialized_delete", [False, True])
+@pytest.mark.parametrize("paginated", [False, True])
+def test_push_state__retry_delete(
+    rc: RawConfig, responses: RequestsMock, target_status: int, serialized_delete: bool, paginated: bool
+):
+    context, manifest = load_manifest_and_context(
+        rc,
+        """
+       m | property | type   | access
+       City         |        |
+         | name     | string | open
+       """,
+    )
+    model = commands.get_model(context, manifest, "City")
+    model.page = PageInfo(model, enabled=paginated, size=10, keys={"_id": model.properties["_id"]})
+    models = [model]
+    state = State(*init_push_state("sqlite://", models))
+    table = state.metadata.tables[model.name]
+    row_id = "4d741843-4e94-4890-81d9-5af7c5b5989a"
+    revision = "f91adeea-3bb8-41b0-8049-ce47c7530bdc"
+    server = "https://example.com"
+    timeout = (5, 5)
+    target_row = {"_type": model.name, "_id": row_id, "_revision": revision}
+    delete_row = prepare_rows_for_deletion(model, row_id)
+    payload = {**delete_row.data, "_op": "delete"}
+
+    with state.engine.begin() as conn, requests.Session() as client:
+        context.set("push.state.conn", conn)
+        context.set(PUSH_SESSION_ID, "current")
+        page = {"page._id": row_id} if paginated else {}
+        conn.execute(table.insert().values(id=row_id, revision=revision, error=False, **page))
+        if serialized_delete:
+            conn.execute(table.update().values(error=True, data=json.dumps(payload), session_id="current"))
+        else:
+            responses.add(POST, server, status=500, body="DELETE failed", match=[_matcher(payload)])
+            push_rows(
+                context=context,
+                client=client,
+                server=server,
+                rows=iter([delete_row]),
+                state=state,
+                chunk_size=CHUNK_SIZE,
+                timeout=timeout,
+            )
+            pending = conn.execute(table.select()).one()
+            assert pending.error is True
+
+        old_page = {"page._id": "unread"} if paginated else {}
+        conn.execute(table.insert().values(id="unread", error=True, session_id="previous", **old_page))
+        counts = get_rows_with_errors_counts(models, context, state.metadata)
+        assert counts == {model.name: 1}
+
+        target_url = f"{server}/{model.name}/{row_id}"
+        responses.add(GET, target_url, status=target_status, json=target_row)
+        if target_status == 200:
+            responses.add(POST, server, json={"_data": [target_row]}, match=[_matcher(payload)])
+
+        rows = get_rows_with_errors(
+            client, server, models, context, state.metadata, counts, 1, timeout, no_progress_bar=True
+        )
+        push_rows(
+            context=context,
+            client=client,
+            server=server,
+            rows=rows,
+            state=state,
+            chunk_size=CHUNK_SIZE,
+            timeout=timeout,
+            stop_on_error=True,
+        )
+
+        assert [call.request.url for call in responses.calls if call.request.method == GET] == [target_url]
+        assert conn.execute(sa.select(table.c.id)).scalars().all() == ["unread"]
+        if not serialized_delete:
+            assert pending.data is None
+
+
+def test_push_limited_scan_retries_only_rows_seen_this_run(push_source, responses: RequestsMock):
+    context, model, source = push_source
+    model.page.size = 1
+    source_rows = list(read_model_data(context, model, stop_on_error=True))
+    city = source_rows[0]
+    unread = source_rows[2]["_id"]
+    cities = source.tables["cities"]
+    state = State(*init_push_state("sqlite://", [model]))
+    table = state.metadata.tables[model.name]
+    server = "https://example.com"
+    timeout = (5, 5)
+    remote_city = {**city, "_revision": "new"}
+    responses.add(POST, server, status=500, body="INSERT failed", match=[_matcher({**city, "_op": "insert"})])
+    responses.add(GET, f"{server}/{model.name}/{city['_id']}", status=404)
+    responses.add(POST, server, json={"_data": [remote_city]}, match=[_matcher({**city, "_op": "insert"})])
+
+    with state.engine.begin() as conn, requests.Session() as client:
+        context.set("push.state.conn", conn)
+        context.set(PUSH_SESSION_ID, "current")
+        conn.execute(table.insert().values(id=unread, session_id="previous", error=True, **{"page.id": 3}))
+        errors = ErrorCounter(5)
+        rows = read_rows(
+            context,
+            client,
+            server,
+            [model],
+            state,
+            timeout,
+            limit=1,
+            retry_count=1,
+            no_progress_bar=True,
+            error_counter=errors,
+        )
+        push_rows(
+            context=context,
+            client=client,
+            server=server,
+            rows=rows,
+            state=state,
+            chunk_size=CHUNK_SIZE,
+            timeout=timeout,
+        )
+        assert not errors.has_errors()
+        assert conn.execute(sa.select(table.c.error).where(table.c.id == city["_id"])).scalar() is False
+        assert conn.execute(sa.select(table.c.error).where(table.c.id == unread)).scalar() is True
+
+        full_context = context.fork("full push")
+        full_context.set(PUSH_SESSION_ID, "full")
+        full_context.set(f"keymap.{model.keymap.name}", context.get(f"keymap.{model.keymap.name}"))
+        with model.backend.engine.begin() as recovery_conn:
+            recovery_conn.execute(cities.delete().where(cities.c.id != 1))
+            full_context.set(f"transaction.{model.backend.name}", recovery_conn)
+            rows = read_rows(full_context, client, server, [model], state, timeout, retry_count=1, no_progress_bar=True)
+            push_rows(
+                context=full_context,
+                client=client,
+                server=server,
+                rows=rows,
+                state=state,
+                chunk_size=CHUNK_SIZE,
+                timeout=timeout,
+            )
+            assert set(conn.execute(sa.select(table.c.id, table.c.error, table.c.session_id))) == {
+                (city["_id"], False, "full"),
+                (unread, True, "previous"),
+            }
 
 
 def test_push_state__retry(rc: RawConfig, responses: RequestsMock):
@@ -1167,7 +1132,7 @@ def test_push_state__retry(rc: RawConfig, responses: RequestsMock):
                 "_id": _id,
                 "name": "Vilnius",
             },
-            op="insert",
+            op=PushOperation.INSERT,
             error=True,
             saved=True,
         ),
@@ -1200,18 +1165,19 @@ def test_push_state__retry(rc: RawConfig, responses: RequestsMock):
         ],
     )
 
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
-    query = sa.select([table.c.id, table.c.revision, table.c.error])
-    assert list(conn.execute(query)) == [(_id, rev, False)]
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c.session_id])
+    assert list(conn.execute(query)) == [(_id, rev, False, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")]
 
 
 def test_push_state__max_errors(rc: RawConfig, responses: RequestsMock):
@@ -1256,7 +1222,7 @@ def test_push_state__max_errors(rc: RawConfig, responses: RequestsMock):
                 "_revision": conflicting_rev,
                 "name": "Vilnius",
             },
-            op="patch",
+            op=PushOperation.PATCH,
             saved=True,
         ),
         PushRow(
@@ -1266,7 +1232,7 @@ def test_push_state__max_errors(rc: RawConfig, responses: RequestsMock):
                 "_id": _id2,
                 "name": "Vilnius",
             },
-            op="insert",
+            op=PushOperation.INSERT,
         ),
     ]
 
@@ -1275,20 +1241,41 @@ def test_push_state__max_errors(rc: RawConfig, responses: RequestsMock):
     responses.add(POST, server, status=409, body="Conflicting value")
 
     error_counter = ErrorCounter(1)
-    push(
-        context, client, server, models, rows, timeout=(5, 300), state=state, chunk_size=1, error_counter=error_counter
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
+        state=state,
+        chunk_size=1,
+        timeout=(5, 300),
+        error_counter=error_counter,
     )
 
-    query = sa.select([table.c.id, table.c.revision, table.c.error])
-    assert list(conn.execute(query)) == [(_id1, rev, True)]
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c.session_id])
+    assert list(conn.execute(query)) == [(_id1, rev, True, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")]
 
     error_counter = ErrorCounter(2)
-    push(
-        context, client, server, models, rows, timeout=(5, 300), state=state, chunk_size=1, error_counter=error_counter
+
+    different_session_context = context.fork("different_session")
+    different_session_context.set(PUSH_SESSION_ID, "861624d9-a70a-40f9-ab7a-b2e8d5e3dc86")
+    push_rows(
+        context=different_session_context,
+        client=client,
+        server=server,
+        rows=rows,
+        state=state,
+        chunk_size=1,
+        timeout=(5, 300),
+        error_counter=error_counter,
     )
 
-    query = sa.select([table.c.id, table.c.revision, table.c.error])
-    assert list(conn.execute(query)) == [(_id1, rev, True), (_id2, None, True)]
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c.session_id])
+    assert list(conn.execute(query)) == [
+        (_id1, rev, True, "861624d9-a70a-40f9-ab7a-b2e8d5e3dc86"),
+        (_id2, None, True, "861624d9-a70a-40f9-ab7a-b2e8d5e3dc86"),
+    ]
 
 
 def test_push_init_state(rc: RawConfig, sqlite: Sqlite):
@@ -1373,7 +1360,7 @@ def test_push_state__paginate(rc: RawConfig, responses: RequestsMock):
                 "_id": _id,
                 "name": "Vilnius",
             },
-            op="insert",
+            op=PushOperation.INSERT,
         ),
     ]
     client = requests.Session()
@@ -1403,18 +1390,19 @@ def test_push_state__paginate(rc: RawConfig, responses: RequestsMock):
         ],
     )
 
-    push(
-        context,
-        client,
-        server,
-        models,
-        rows,
-        timeout=(5, 300),
+    context.set(PUSH_SESSION_ID, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")
+    push_rows(
+        context=context,
+        client=client,
+        server=server,
+        rows=rows,
         state=state,
+        chunk_size=CHUNK_SIZE,
+        timeout=(5, 300),
     )
 
-    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c["page._id"]])
-    assert list(conn.execute(query)) == [(_id, rev, False, _id)]
+    query = sa.select([table.c.id, table.c.revision, table.c.error, table.c["page._id"], table.c.session_id])
+    assert list(conn.execute(query)) == [(_id, rev, False, _id, "76e2ac7f-384b-4e24-bbc0-8494f7822cbc")]
 
     query = sa.select([page_table.c.model, page_table.c.property, page_table.c.value])
     assert list(conn.execute(query)) == [(model.name, "_id", '{"_id": "' + _id + '"}')]

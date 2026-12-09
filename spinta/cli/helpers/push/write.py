@@ -2,7 +2,7 @@ import itertools
 import json
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from copy import copy
 from typing import Any
 
@@ -12,10 +12,9 @@ import sqlalchemy as sa
 
 import spinta.cli.push as cli_push
 from spinta import spyna
-from spinta.cli.helpers.data import ModelRow
 from spinta.cli.helpers.errors import ErrorCounter
-from spinta.cli.helpers.push.components import Error, PushRow, State
-from spinta.cli.helpers.push.state import check_push_state, save_push_state
+from spinta.cli.helpers.push.components import Error, PushOperation, PushRow, PushRows, State
+from spinta.cli.helpers.push.state import consume_unchanged_rows, save_push_state
 from spinta.cli.helpers.push.utils import get_data_checksum
 from spinta.components import Context, Model
 from spinta.core.ufuncs import asttoexpr
@@ -23,10 +22,10 @@ from spinta.utils.json import fix_data_for_json
 from spinta.utils.response import RequestResult, format_request_error, request
 
 
-def _prepare_rows_for_push(rows: Iterable[PushRow]) -> Iterator[PushRow]:
+def _prepare_rows_for_push(rows: PushRows) -> PushRows:
     for row in rows:
-        row.data["_op"] = row.op
-        if row.op == "patch":
+        row.data["_op"] = row.op.value if isinstance(row.op, PushOperation) else row.op
+        if row.op is PushOperation.PATCH:
             where = {
                 "name": "eq",
                 "args": [
@@ -35,11 +34,11 @@ def _prepare_rows_for_push(rows: Iterable[PushRow]) -> Iterator[PushRow]:
                 ],
             }
             row.data["_where"] = spyna.unparse(where)
-        elif row.op == "insert":
+        elif row.op is PushOperation.INSERT:
             # if _revision is passed insert action gives ManagedProperty error
             if "_revision" in row.data:
                 row.data.pop("_revision")
-        elif row.op == "delete" or not row.send:
+        elif row.op is PushOperation.DELETE or not row.send:
             pass
         else:
             raise NotImplementedError(row.op)
@@ -50,18 +49,20 @@ def prepare_rows_with_errors(
     client: requests.Session,
     server: str,
     context: Context,
-    rows,
+    rows: Iterable[dict],
     model: Model,
     table: sa.Table,
     timeout: tuple[float, float],
-    error_counter: ErrorCounter = None,
-) -> Iterable[ModelRow]:
+    *,
+    error_counter: ErrorCounter | None = None,
+) -> PushRows:
     conn = context.get("push.state.conn")
     for row in rows:
         type = model.model_type()
         _id = row[table.c.id]
         checksum = row[table.c.checksum]
         data = json.loads(row[table.c.data]) if row[table.c.data] else {}
+        pending_delete = not data or data.get("_op") == PushOperation.DELETE.value
 
         result = send_request(
             client,
@@ -76,18 +77,18 @@ def prepare_rows_with_errors(
 
         if result.status_code == 404:
             # Was deleted on both - local and target servers
-            if not data:
+            if pending_delete:
                 conn.execute(table.delete().where(table.c.id == _id))
                 yield PushRow(model, {"_type": type}, send=False)
             # Need to push again
             else:
-                yield PushRow(model, data, checksum=checksum, saved=True, op="insert", error=True)
+                yield PushRow(model, data, checksum=checksum, saved=True, op=PushOperation.INSERT, error=True)
 
         elif result.ok and not result.ignored:
             resp = result.data
             # Was deleted on local server, but found on target server,
             # which means we need to delete it
-            if not data:
+            if pending_delete:
                 yield prepare_rows_for_deletion(model, _id, error=True)
             # Was inserted or updated without errors
             elif checksum == get_data_checksum(resp, model):
@@ -98,10 +99,14 @@ def prepare_rows_with_errors(
                 # Need to push again
             else:
                 data["_revision"] = resp["_revision"]
-                yield PushRow(model, data, checksum=checksum, saved=True, op="patch", error=True)
+                yield PushRow(model, data, checksum=checksum, saved=True, op=PushOperation.PATCH, error=True)
 
 
-def prepare_rows_for_deletion(model: Model, _id: str, error: bool = False):
+def prepare_rows_for_deletion(
+    model: Model,
+    _id: str,
+    error: bool = False,
+) -> PushRow:
     where = {
         "name": "eq",
         "args": [
@@ -109,7 +114,13 @@ def prepare_rows_for_deletion(model: Model, _id: str, error: bool = False):
             _id,
         ],
     }
-    return PushRow(model, {"_type": model.name, "_where": spyna.unparse(where)}, saved=True, op="delete", error=error)
+    return PushRow(
+        model,
+        {"_type": model.name, "_where": spyna.unparse(where)},
+        saved=True,
+        op=PushOperation.DELETE,
+        error=error,
+    )
 
 
 def get_row_for_error(
@@ -141,14 +152,14 @@ def get_row_for_error(
 def _push_to_remote_spinta(
     client: requests.Session,
     server: str,
-    rows: Iterable[PushRow],
-    chunk_size: int,
+    rows: PushRows,
     timeout: tuple[float, float],
+    chunk_size: int,
     *,
     dry_run: bool = False,
     stop_on_error: bool = False,
-    error_counter: ErrorCounter = None,
-) -> Iterator[PushRow]:
+    error_counter: ErrorCounter | None = None,
+) -> PushRows:
     prefix = '{"_data":['
     suffix = "]}"
     slen = len(suffix)
@@ -173,10 +184,10 @@ def _push_to_remote_spinta(
                 server,
                 ready,
                 chunk + suffix,
+                timeout,
                 dry_run=dry_run,
                 stop_on_error=stop_on_error,
                 error_counter=error_counter,
-                timeout=timeout,
             )
             chunk = prefix
             ready = []
@@ -184,30 +195,17 @@ def _push_to_remote_spinta(
             chunk += ("," if ready else "") + data
             ready.append(row)
 
-    if ready:
-        if error_counter:
-            if not error_counter.has_reached_max():
-                yield from _send_and_receive(
-                    client,
-                    server,
-                    ready,
-                    chunk + suffix,
-                    dry_run=dry_run,
-                    stop_on_error=stop_on_error,
-                    error_counter=error_counter,
-                    timeout=timeout,
-                )
-        else:
-            yield from _send_and_receive(
-                client,
-                server,
-                ready,
-                chunk + suffix,
-                dry_run=dry_run,
-                stop_on_error=stop_on_error,
-                error_counter=error_counter,
-                timeout=timeout,
-            )
+    if ready and (error_counter is None or not error_counter.has_reached_max()):
+        yield from _send_and_receive(
+            client,
+            server,
+            ready,
+            chunk + suffix,
+            timeout,
+            dry_run=dry_run,
+            stop_on_error=stop_on_error,
+            error_counter=error_counter,
+        )
 
 
 def _send_and_receive(
@@ -220,7 +218,7 @@ def _send_and_receive(
     dry_run: bool = False,
     stop_on_error: bool = False,
     error_counter: ErrorCounter | None = None,
-) -> Iterator[PushRow]:
+) -> PushRows:
     if dry_run:
         recv = _send_data_dry_run(data)
     else:
@@ -261,7 +259,7 @@ def _send_data_dry_run(
 def _map_sent_and_recv(
     sent: list[PushRow],
     recv: list[dict[str, Any]] | None,
-) -> Iterator[PushRow]:
+) -> PushRows:
     if recv is None:
         # We don't have a response, because there was an error while
         # communicating with the target server.
@@ -284,9 +282,10 @@ def _map_sent_and_recv(
 
 
 def _push_rows(
-    rows: Iterator[PushRow],
+    rows: PushRows,
+    *,
     stop_on_error: bool = False,
-    error_counter: ErrorCounter = None,
+    error_counter: ErrorCounter | None = None,
 ) -> None:
     while True:
         try:
@@ -341,46 +340,57 @@ def send_request(
     return resp
 
 
-def push(
+def push_rows(
     context: Context,
     client: requests.Session,
     server: str,  # https://example.com/
-    models: list[Model],
-    rows: Iterable[PushRow],
+    rows: PushRows,
+    state: State,
+    chunk_size: int,  # split into chunks of given size in bytes
     timeout: tuple[float, float],
     *,
-    state: State | None = None,
     stop_time: int | None = None,  # seconds
-    stop_row: int | None = None,  # stop aftern given number of rows
-    chunk_size: int | None = None,  # split into chunks of given size in bytes
+    stop_row: int | None = None,  # stop after given number of rows
     dry_run: bool = False,  # do not send or write anything
     stop_on_error: bool = False,  # raise error immediately
-    error_counter: ErrorCounter = None,
+    error_counter: ErrorCounter | None = None,
 ) -> None:
     if stop_time:
         rows = _add_stop_time(rows, stop_time)
 
-    if state:
-        rows = check_push_state(context, rows, state.metadata)
+    # Consume PushOperation.UNCHANGED rows and update their `session_id`
+    rows = consume_unchanged_rows(context, rows, state.metadata, dry_run=dry_run)
 
+    # Apply data transformations for specific operations
     rows = _prepare_rows_for_push(rows)
 
     if stop_row:
         rows = itertools.islice(rows, stop_row)
 
     rows = _push_to_remote_spinta(
-        client, server, rows, chunk_size, dry_run=dry_run, error_counter=error_counter, timeout=timeout
+        client,
+        server,
+        rows,
+        timeout,
+        chunk_size,
+        dry_run=dry_run,
+        stop_on_error=stop_on_error,
+        error_counter=error_counter,
     )
-    if state and not dry_run:
+    if not dry_run:
         rows = save_push_state(context, rows, state.metadata)
 
-    _push_rows(rows, stop_on_error, error_counter)
+    _push_rows(
+        rows,
+        stop_on_error=stop_on_error,
+        error_counter=error_counter,
+    )
 
 
 def _add_stop_time(
-    rows: Iterable[PushRow],
+    rows: PushRows,
     stop: int,  # seconds
-) -> Iterator[PushRow]:
+) -> PushRows:
     start = time.time()
     for row in rows:
         yield row

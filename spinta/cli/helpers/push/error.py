@@ -1,12 +1,10 @@
-from collections.abc import Iterable
-
 import requests
 import sqlalchemy as sa
 import tqdm
 
 from spinta import commands
-from spinta.cli.helpers.data import ModelRow
 from spinta.cli.helpers.errors import ErrorCounter
+from spinta.cli.helpers.push.components import PUSH_SESSION_ID, PushRows
 from spinta.cli.helpers.push.utils import construct_where_condition_from_page
 from spinta.cli.helpers.push.write import prepare_rows_with_errors
 from spinta.components import Context, Model, get_page_size, pagination_enabled
@@ -22,9 +20,10 @@ def get_rows_with_errors(
     counts: dict[str, int],
     retry: int,
     timeout: tuple[float, float],
+    *,
     no_progress_bar: bool = False,
-    error_counter: ErrorCounter = None,
-):
+    error_counter: ErrorCounter | None = None,
+) -> PushRows:
     rows = _iter_rows_with_errors(
         client,
         server,
@@ -48,13 +47,19 @@ def get_rows_with_errors_counts(
 ) -> dict:
     counts = {}
     conn = context.get("push.state.conn")
+    session_id = context.get(PUSH_SESSION_ID)
     for model in models:
         table = metadata.tables[model.name]
 
-        row_count = conn.execute(sa.select(sa.func.count(table.c.id)).where(table.c.error.is_(True)))
+        condition = _error_condition(table, session_id)
+        row_count = conn.execute(sa.select(sa.func.count(table.c.id)).where(condition))
 
         counts[model.name] = row_count.scalar()
     return counts
+
+
+def _error_condition(table: sa.Table, session_id: str) -> sa.sql.elements.ColumnElement:
+    return sa.and_(table.c.error.is_(True), table.c.session_id == session_id)
 
 
 def _iter_rows_with_errors(
@@ -66,14 +71,16 @@ def _iter_rows_with_errors(
     counts: dict[str, int],
     timeout: tuple[float, float],
     no_progress_bar: bool = False,
-    error_counter: ErrorCounter = None,
-) -> Iterable[ModelRow]:
+    error_counter: ErrorCounter | None = None,
+) -> PushRows:
     conn = context.get("push.state.conn")
     config = context.get("config")
+    session_id = context.get(PUSH_SESSION_ID)
 
     for model in models:
         size = get_page_size(config, model)
         table = metadata.tables[model.name]
+        condition = _error_condition(table, session_id)
 
         if pagination_enabled(model):
             rows = _get_error_rows_with_page(
@@ -81,13 +88,23 @@ def _iter_rows_with_errors(
                 model,
                 table,
                 size,
+                condition,
             )
         else:
-            rows = conn.execute(sa.select([table.c.id, table.c.checksum, table.c.data]).where(table.c.error.is_(True)))
+            rows = conn.execute(sa.select([table.c.id, table.c.checksum, table.c.data]).where(condition))
         if not no_progress_bar:
             rows = tqdm.tqdm(rows, model.name, ascii=True, total=counts.get(model.name), leave=False)
 
-        yield from prepare_rows_with_errors(client, server, context, rows, model, table, timeout, error_counter)
+        yield from prepare_rows_with_errors(
+            client,
+            server,
+            context,
+            rows,
+            model,
+            table,
+            timeout,
+            error_counter=error_counter,
+        )
 
 
 def _get_error_rows_with_page(
@@ -95,6 +112,7 @@ def _get_error_rows_with_page(
     model: Model,
     table: sa.Table,
     size: int,
+    required_where_cond: sa.sql.elements.ColumnElement,
 ):
     conn = context.get("push.state.conn")
     order_by = []
@@ -105,7 +123,6 @@ def _get_error_rows_with_page(
     for page_by in page.by.values():
         order_by.append(sa.asc(table.c[f"page.{page_by.prop.name}"]))
 
-    required_where_cond = sa.and_(table.c.error.is_(True))
     last_value = None
     while True:
         finished = True

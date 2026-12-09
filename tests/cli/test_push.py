@@ -690,13 +690,13 @@ def test_push_ref_with_level_no_source(
     assert listdata(resp_city, "id", "name", "country")[0] == (1, "Vilnius", {"code": "2"})
 
 
-def test_push_ref_with_level_no_source_status_code_400_check(
+def test_push_external_ref_with_level_no_source(
     context, postgresql, rc: RawConfig, cli: SpintaCliRunner, responses, tmp_path, geodb, request
 ):
     table = """
     d | r | b | m | property | type    | ref                             | source         | level | access
     leveldataset             |         |                                 |                |       |
-      | db                   | sql     |                                 |                |       |
+      | db                   | sql     | sql                             |                |       |
       |   |   | City         |         | id                              | cities         | 4     |
       |   |   |   | id       | integer |                                 | id             | 4     | open
       |   |   |   | name     | string  |                                 | name           | 2     | open
@@ -710,20 +710,20 @@ def test_push_ref_with_level_no_source_status_code_400_check(
 
     create_tabular_manifest(context, tmp_path / "manifest.csv", striptable(table))
 
-    app = create_client(rc, tmp_path, geodb)
+    app = create_client(rc, tmp_path, geodb, mode="external")
     app.authmodel("leveldataset", ["getall"])
-    resp = app.get("leveldataset/City")
-    assert listdata(resp, "id", "name", "country")[0] == (1, "Vilnius", {"code": "2"})
+    resp_city = app.get("leveldataset/City")
+    assert resp_city.status_code == 200
+    assert listdata(resp_city, "id", "name", "country") == [(1, "Vilnius", {"code": "2"})]
 
-    # Configure local server with SQL backend
-    localrc = create_rc(rc, tmp_path, geodb, "external")
+    resp_country = app.get("leveldataset/countries/Country")
+    assert resp_country.status_code == 400
 
-    # Configure remote server
-    remote = configure_remote_server(cli, localrc, rc, tmp_path, responses, remove_source=False)
+    localrc = create_rc(rc, tmp_path, geodb, mode="external")
+    # The destination stores pushed rows in PostgreSQL.
+    remote = configure_remote_server(cli, localrc.fork({"manifests.default.mode": "internal"}), rc, tmp_path, responses)
     request.addfinalizer(remote.app.context.wipe_all)
 
-    # Push data from local to remote.
-    assert remote.url == "https://example.com/"
     result = cli.invoke(
         localrc,
         [
@@ -736,42 +736,89 @@ def test_push_ref_with_level_no_source_status_code_400_check(
         ],
     )
     assert result.exit_code == 0
-    remote.app.authmodel("leveldataset/countries/Country", ["getall", "search"])
-    resp_city = remote.app.get("leveldataset/countries/Country")
 
-    assert resp_city.status_code == 400
+    remote.app.authmodel("leveldataset", ["getall"])
+    resp_city = remote.app.get("leveldataset/City")
+    assert resp_city.status_code == 200
+    assert listdata(resp_city, "id", "name", "country") == [(1, "Vilnius", {"code": "2"})]
+
+    resp_country = remote.app.get("leveldataset/countries/Country")
+    assert resp_country.status_code == 200
+    assert listdata(resp_country) == []
 
 
-def test_push_pagination_incremental(
-    context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, geodb, request
+def test_push_to_external_destination_fails(
+    context, rc: RawConfig, cli: SpintaCliRunner, responses, tmp_path, geodb, sqlite
+):
+    sqlite.init({"cities": [sa.Column("id", sa.Integer, primary_key=True), sa.Column("name", sa.Text)]})
+    sqlite.write("cities", [{"name": "Kaunas"}])
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable(f"""
+    d | r | b | m | property | type    | ref | source       | access
+    external_destination     |         |     |              |
+      | db                   | sql     |     | {sqlite.dsn} |
+      |   |   | City         |         | id  | cities       |
+      |   |   |   | id       | integer |     | id           | open
+      |   |   |   | name     | string  |     | name         | open
+    """),
+    )
+    localrc = create_rc(rc, tmp_path, geodb).fork(
+        {"keymaps.default.dsn": f"sqlite:///{(tmp_path / 'push-keymap.db').as_posix()}"}
+    )
+    remote = configure_remote_server(
+        cli, localrc.fork({"manifests.default.mode": "external"}), rc, tmp_path, responses, remove_source=False
+    )
+    remote.app.authmodel("external_destination/City", ["getall"])
+    assert listdata(remote.app.getdata("external_destination/City"), "name") == ["Kaunas"]
+
+    result = cli.invoke(
+        localrc,
+        ["push", "-o", remote.url, "--credentials", remote.credsfile, "--no-progress-bar", "--stop-on-error"],
+        fail=False,
+    )
+
+    assert result.exit_code == 1
+    assert "Failed to fetch changelog data for model external_destination/City" in result.stderr
+    assert listdata(remote.app.getdata("external_destination/City"), "name") == ["Kaunas"]
+
+
+@pytest.fixture
+def mixed_pagination_push(
+    context: Context, rc: RawConfig, cli: SpintaCliRunner, responses, tmp_path: pathlib.Path, geodb: Sqlite, request
 ):
     create_tabular_manifest(
         context,
         tmp_path / "manifest.csv",
         striptable("""
-    d | r | b | m | property | type     | ref      | source      | level | access
-    paginated             |          |          |             |       |
-      | db                   | sql      |          |             |       |
-      |   |   |   |          |          |          |             |       |
-      |   |   | Country      |          | id       | salis       | 4     |
-      |   |   |   | code     | string   |          | kodas       | 4     | open
-      |   |   |   | name     | string   |          | pavadinimas | 4     | open
-      |   |   |   | id       | integer  |          | id          | 4     | open
+    d | r | b | m | property | type     | ref      | source      | prepare | level | access
+    paginated                |          |          |             |         |       |
+      | db                   | sql      |          |             |         |       |
+      |   |   |   |          |          |          |             |         |       |
+      |   |   | Country      |          | id       | salis       |         | 4     |
+      |   |   |   | code     | string   |          | kodas       |         | 4     | open
+      |   |   |   | name     | string   |          | pavadinimas |         | 4     | open
+      |   |   |   | id       | integer  |          | id          |         | 4     | open
+      |   |   |   |          |          |          |             |         |       |
+      |   |   | City         |          | id       | cities      | page()  | 4     |
+      |   |   |   | id       | integer  |          | id          |         | 4     | open
+      |   |   |   | name     | string   |          | name        |         | 4     | open
     """),
     )
 
-    # Configure local server with SQL backend
     localrc = create_rc(rc, tmp_path, geodb)
-
-    # Configure remote server
     remote = configure_remote_server(cli, localrc, rc, tmp_path, responses, remove_source=False)
     request.addfinalizer(remote.app.context.wipe_all)
+    return localrc, remote
 
-    # Push data from local to remote.
-    assert remote.url == "https://example.com/"
-    result = cli.invoke(localrc, ["push", "-d", "paginated", "-o", remote.url, "--credentials", remote.credsfile])
+
+def test_push_pagination_incremental(cli: SpintaCliRunner, geodb: Sqlite, mixed_pagination_push):
+    localrc, remote = mixed_pagination_push
+    args = ["push", "-d", "paginated", "-o", remote.url, "--credentials", remote.credsfile]
+    result = cli.invoke(localrc, args)
     assert result.exit_code == 0
-    assert re.search(r"PUSH:\s*100%.*3/3", result.stderr)
+    assert re.search(r"PUSH:\s*100%.*4/4", result.stderr)
 
     geodb.write(
         "salis",
@@ -780,11 +827,86 @@ def test_push_pagination_incremental(
         ],
     )
 
-    result = cli.invoke(
-        localrc, ["push", "-d", "paginated", "-o", remote.url, "--credentials", remote.credsfile, "--incremental"]
-    )
+    result = cli.invoke(localrc, [*args, "--incremental"])
     assert result.exit_code == 0
-    assert re.search(r"PUSH:\s*100%.*1/1", result.stderr)
+    assert re.search(r"PUSH:\s*100%.*2/2", result.stderr)
+    assert "Ignoring --incremental for models without pagination: paginated/City." in result.stderr
+
+    remote.app.authmodel("paginated", ["getall"])
+    countries = remote.app.get("paginated/Country")
+    assert listdata(countries, "id", "code", sort="id") == [(1, "lt"), (2, "lv"), (3, "ee"), (10, "test")]
+
+
+def test_push_pagination_limit(cli: SpintaCliRunner, geodb: Sqlite, mixed_pagination_push):
+    localrc, remote = mixed_pagination_push
+    args = ["push", "-d", "paginated", "-o", remote.url, "--credentials", remote.credsfile]
+    result = cli.invoke(localrc, args)
+    assert result.exit_code == 0
+    remote.app.authmodel("paginated", ["getall"])
+
+    with geodb.engine.begin() as conn:
+        countries = geodb.tables["salis"]
+        conn.execute(countries.delete().where(countries.c.id == 1))
+        conn.execute(countries.update().where(countries.c.id.in_([2, 3])).values(pavadinimas="Updated"))
+        cities = geodb.tables["cities"]
+        conn.execute(cities.update().where(cities.c.id == 1).values(name="Vilnius updated"))
+        conn.execute(cities.insert().values(id=2, name="Kaunas"))
+
+    result = cli.invoke(localrc, [*args, "--limit", "1"])
+    assert result.exit_code == 0
+    assert "Ignoring --limit for models without pagination: paginated/City." in result.stderr
+    countries = remote.app.get("paginated/Country")
+    assert listdata(countries, "id", "name", sort="id") == [
+        (2, "Latvija"),
+        (3, "Estija"),
+    ]
+    cities = remote.app.get("paginated/City")
+    assert listdata(cities, "id", "name", sort="id") == [(1, "Vilnius updated"), (2, "Kaunas")]
+
+    result = cli.invoke(localrc, [*args, "--limit", "10"])
+    assert result.exit_code == 0
+    countries = remote.app.get("paginated/Country")
+    assert listdata(countries, "id", "name", sort="id") == [
+        (2, "Updated"),
+        (3, "Updated"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "options,expected_countries",
+    [
+        pytest.param([], [(3, "Updated")], id="full"),
+        pytest.param(["--limit", "1"], [(2, "Latvija"), (3, "Estija")], id="keeps-missing-row-beyond-limit"),
+        pytest.param(["--limit", "10"], [(3, "Updated")], id="ends-before-limit"),
+        pytest.param(
+            ["--incremental", "--model", "paginated/Country", "--page", "1"],
+            [(1, "Lietuva"), (3, "Updated")],
+            id="starts-after-cursor",
+        ),
+    ],
+)
+def test_push_pagination_deletes_across_pages(
+    cli: SpintaCliRunner, geodb: Sqlite, mixed_pagination_push, options, expected_countries
+):
+    localrc, remote = mixed_pagination_push
+    localrc = localrc.fork({"default_page_size": 1})
+    args = ["push", "-d", "paginated", "-o", remote.url, "--credentials", remote.credsfile, "--no-progress-bar"]
+    cli.invoke(localrc, args)
+    remote.app.authmodel("paginated", ["getall"])
+    assert listdata(remote.app.get("paginated/Country"), "id", "name", sort="id") == [
+        (1, "Lietuva"),
+        (2, "Latvija"),
+        (3, "Estija"),
+    ]
+
+    with geodb.engine.begin() as conn:
+        countries = geodb.tables["salis"]
+        conn.execute(countries.delete().where(countries.c.id < 3))
+        conn.execute(countries.update().where(countries.c.id == 3).values(pavadinimas="Updated"))
+
+    cli.invoke(localrc, [*args, *options])
+
+    assert listdata(remote.app.get("paginated/Country"), "id", "name", sort="id") == expected_countries
 
 
 def test_push_pagination_without_incremental(
@@ -1418,6 +1540,173 @@ def test_push_postgresql(
     su.drop_database(db)
 
 
+@pytest.fixture
+def non_paginated_ref_push(
+    context: Context,
+    rc: RawConfig,
+    cli: SpintaCliRunner,
+    responses,
+    tmp_path: pathlib.Path,
+    geodb: Sqlite,
+    request,
+):
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable("""
+    d | r | b | m | property | type     | ref      | source      | level | access
+    nonpaginated/ref         |          |          |             |       |
+      | db                   | sql      |          |             |       |
+      |   |   | City         |          | country  | cities      | 4     |
+      |   |   |   | id       | integer  |          | id          | 4     | open
+      |   |   |   | name     | string   |          | name        | 4     | open
+      |   |   |   | country  | ref      | Country  | country     | 4     | open
+      |   |   |   |          |          |          |             |       |
+      |   |   | Country      |          | id       | salis       | 4     |
+      |   |   |   | code     | string   |          | kodas       | 4     | open
+      |   |   |   | name     | string   |          | pavadinimas | 4     | open
+      |   |   |   | id       | integer  |          | id          | 4     | open
+    """),
+    )
+    rc = rc.fork({"enable_pagination": False})
+    localrc = create_rc(rc, tmp_path, geodb)
+    remote = configure_remote_server(cli, localrc, rc, tmp_path, responses, remove_source=False)
+    request.addfinalizer(remote.app.context.wipe_all)
+    return localrc, remote
+
+
+@pytest.mark.parametrize("options", [["--incremental"], ["--limit", "1"]])
+def test_push_without_pagination_rejects_partial_scan_options(
+    cli: SpintaCliRunner, non_paginated_ref_push, options: list[str]
+):
+    localrc, remote = non_paginated_ref_push
+    result = cli.invoke(localrc, ["push", "-o", remote.url, "--credentials", remote.credsfile, *options], fail=False)
+
+    assert result.exit_code == 1
+    assert "All selected models use non-paginated push." in result.stderr
+
+
+def test_push_without_pagination_insert(
+    cli: SpintaCliRunner,
+    non_paginated_ref_push,
+):
+    localrc, remote = non_paginated_ref_push
+
+    result = cli.invoke(
+        localrc,
+        ["push", "-o", remote.url, "--credentials", remote.credsfile, "--no-progress-bar"],
+    )
+
+    assert result.exit_code == 0
+    remote.app.authmodel("nonpaginated/ref", ["getall"])
+    countries = remote.app.get("nonpaginated/ref/Country")
+    country_ids = {row["id"]: row["_id"] for row in countries.json()["_data"]}
+    assert listdata(countries, "id", "name", "code", sort=True) == [
+        (1, "Lietuva", "lt"),
+        (2, "Latvija", "lv"),
+        (3, "Estija", "ee"),
+    ]
+
+    cities = remote.app.get("nonpaginated/ref/City")
+    assert listdata(cities, "id", "name", "country", sort=True) == [
+        (1, "Vilnius", {"_id": country_ids[2]}),
+    ]
+
+
+def test_push_without_pagination_update(
+    cli: SpintaCliRunner,
+    geodb: Sqlite,
+    non_paginated_ref_push,
+):
+    localrc, remote = non_paginated_ref_push
+    args = ["push", "-o", remote.url, "--credentials", remote.credsfile, "--no-progress-bar"]
+
+    result = cli.invoke(localrc, args)
+    assert result.exit_code == 0
+    remote.app.authmodel("nonpaginated/ref", ["getall"])
+    city_before = remote.app.get("nonpaginated/ref/City").json()["_data"][0]
+
+    with geodb.engine.connect() as conn:
+        table = geodb.tables["cities"]
+        conn.execute(table.update().where(table.c.country == 2).values(name="Riga"))
+
+    result = cli.invoke(localrc, args)
+
+    assert result.exit_code == 0
+    city_after = remote.app.get("nonpaginated/ref/City").json()["_data"][0]
+    assert city_after["_id"] == city_before["_id"]
+    assert city_after["_revision"] != city_before["_revision"]
+    assert city_after["name"] == "Riga"
+    assert city_after["name"] != city_before["name"]
+    assert city_after["country"] == city_before["country"]
+
+
+@pytest.mark.parametrize(
+    "source_available,exit_code,expected_count",
+    [
+        pytest.param(True, 0, 0, id="empty-source"),
+        pytest.param(False, 1, 1, id="failed-source-read"),
+    ],
+)
+def test_push_without_pagination_delete_after_source_read(
+    cli: SpintaCliRunner,
+    geodb: Sqlite,
+    non_paginated_ref_push,
+    source_available: bool,
+    exit_code: int,
+    expected_count: int,
+):
+    localrc, remote = non_paginated_ref_push
+    args = ["push", "-o", remote.url, "--credentials", remote.credsfile, "--no-progress-bar"]
+    cli.invoke(localrc, args)
+    remote.app.authmodel("nonpaginated/ref", ["getall"])
+    assert len(listdata(remote.app.get("nonpaginated/ref/City"))) == 1
+
+    with geodb.engine.begin() as conn:
+        cities = geodb.tables["cities"]
+        if source_available:
+            conn.execute(cities.delete())
+        else:
+            cities.drop(conn)
+
+    result = cli.invoke(localrc, args, fail=False)
+
+    assert result.exit_code == exit_code
+    assert len(listdata(remote.app.get("nonpaginated/ref/City"))) == expected_count
+    assert len(listdata(remote.app.get("nonpaginated/ref/Country"))) == 3
+
+
+def test_push_without_pagination_delete_with_null_session(
+    cli: SpintaCliRunner,
+    geodb: Sqlite,
+    non_paginated_ref_push,
+    tmp_path,
+):
+    localrc, remote = non_paginated_ref_push
+    state_db = tmp_path / "push.db"
+    args = ["push", "-o", remote.url, "--credentials", remote.credsfile, "--state", state_db, "--no-progress-bar"]
+
+    result = cli.invoke(localrc, args)
+    assert result.exit_code == 0
+    remote.app.authmodel("nonpaginated/ref", ["getall"])
+    assert len(listdata(remote.app.get("nonpaginated/ref/City"))) == 1
+
+    engine = sa.create_engine(f"sqlite:///{state_db.as_posix()}")
+    with engine.begin() as conn:
+        conn.execute(sa.text('UPDATE "nonpaginated/ref/City" SET session_id = NULL'))
+    engine.dispose()
+
+    with geodb.engine.connect() as conn:
+        table = geodb.tables["cities"]
+        conn.execute(table.delete().where(table.c.country == 2))
+
+    result = cli.invoke(localrc, args)
+
+    assert result.exit_code == 0
+    assert listdata(remote.app.get("nonpaginated/ref/City")) == []
+    assert len(listdata(remote.app.get("nonpaginated/ref/Country"))) == 3
+
+
 def test_push_postgresql_big_datastream(
     context,
     postgresql,
@@ -1528,7 +1817,7 @@ def test_push_with_nulls(context, postgresql, rc, cli: SpintaCliRunner, response
     assert len(listdata(resp_city, "id", "name", "country")) == 9
 
 
-def test_push_with_errors_rollback(
+def test_push_paginated_read_error_leaves_pending_batch_unsent(
     context,
     postgresql,
     rc,
