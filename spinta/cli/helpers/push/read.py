@@ -46,7 +46,7 @@ def _generate_push_rows(
 
     params = QueryParams()
     params.push = True
-    fully_scanned_models: list[Model] = []
+    deletion_models: list[Model] = []
     for model in models:
         paginated = pagination_enabled(model)
         start = initial_page_data.get(model.model_type()) if paginated else None
@@ -59,7 +59,7 @@ def _generate_push_rows(
             try:
                 # Deletion eligibility requires source errors to reach this model boundary.
                 if paginated:
-                    exhausted = yield from _generate_paginated_push_rows(
+                    yield from _generate_paginated_push_rows(
                         context,
                         model,
                         commands.create_page(model.page, start),
@@ -80,9 +80,13 @@ def _generate_push_rows(
                         push_counter=push_counter,
                         model_push_counter=model_push_counter,
                     )
-                    exhausted = True
             except Exception:
-                if stop_on_error:
+                # This exception happens during read process, which can indicate issues with data source or manifest
+                # Since the issue is at client level, we should interrupt any further sending and fix the issue, instead of
+                # trying to send potentially corrupted data.
+
+                # Let paginated read failures abort the writer before it sends its pending batch.
+                if paginated or stop_on_error:
                     raise
                 log.exception("Error while scanning model %s for push.", model.name)
                 if error_counter is not None:
@@ -90,10 +94,9 @@ def _generate_push_rows(
                     if error_counter.has_reached_max():
                         break
             else:
-                if exhausted and not start:
-                    fully_scanned_models.append(model)
+                deletion_models.append(model)
 
-    return fully_scanned_models
+    return deletion_models
 
 
 def _generate_non_paginated_push_rows(
@@ -111,7 +114,7 @@ def _generate_non_paginated_push_rows(
     This algorithm is unable to return the ` delete ` action, since it is unable to deterministically sort values
     to use merge join.
 
-    To be able to know which rows need to be deleted, we need to return PushRow with empty ` op ` which will be used
+    To be able to know which rows need to be deleted, we need to return PushRow with `UNCHANGED` ` op ` which will be used
     to know which push state rows need to update ` session_id `. We can delete rows by comparaing current ` session_id `
     with stored ones.
     """
@@ -156,21 +159,18 @@ def _generate_paginated_push_rows(
     stop_on_error: bool = False,
     push_counter: tqdm.tqdm | None = None,
     model_push_counter: tqdm.tqdm | None = None,
-) -> Generator[PushRow, None, bool]:
+) -> PushRows:
     """
     This algorithm is the more advanced version of the non-paginated one, since it is able to sort values by deterministic keys, which
     in turn allows us to use merge join to compare data rows with push state rows.
 
-    This algorithm reuses delete logic from non-paginated algorithm by updating ` session_id ` of all existing data in the source.
+    Record missing rows found by the ordered comparison for the deletion phase.
 
     The main advantage of this vs. non-paginated is that it does not need to call a select state row with a specific ` _ id ` for each
     data row.
     """
 
-    total_count = 0
-
     def _generate_rows() -> PushRows:
-        nonlocal total_count
         if limit is not None:
             if limit < 0:
                 raise ValueError("Push limit must be non-negative.")
@@ -178,6 +178,7 @@ def _generate_paginated_push_rows(
                 return
 
         config = context.get("config")
+        conn = context.get("push.state.conn")
 
         size = get_page_size(config, model)
         model_table = metadata.tables[model.name]
@@ -185,13 +186,14 @@ def _generate_paginated_push_rows(
         rows = read_model_data(
             context, model, page=deepcopy(page), limit=limit, stop_on_error=stop_on_error, params=params
         )
+        processed_count = 0
         data_push_count = 0
         state_push_count = 0
         data_row = next(rows, None)
         state_row = next(state_rows, None)
 
         while True:
-            if limit is not None and total_count >= limit:
+            if limit is not None and processed_count >= limit:
                 break
 
             if data_push_count >= size or state_push_count >= size:
@@ -205,6 +207,9 @@ def _generate_paginated_push_rows(
 
             if data_row is None and state_row is None:
                 break
+
+            # A state-only step can mark a deletion and also uses one slot.
+            processed_count += 1
 
             if data_row is not None and state_row is not None:
                 row = PushRow(
@@ -224,7 +229,6 @@ def _generate_paginated_push_rows(
                     state_row = next(state_rows, None)
                     data_push_count += 1
                     state_push_count += 1
-                    total_count += 1
                     yield row
                     continue
 
@@ -234,14 +238,13 @@ def _generate_paginated_push_rows(
                     data_row = next(rows, None)
                     data_push_count += 1
                     row.op = PushOperation.INSERT
-                    total_count += 1
                     yield row
                     continue
 
+                conn.execute(sa.update(model_table).where(model_table.c.id == state_row["id"]).values(pushed=None))
                 update_model_page_with_new(page, model_table, state_row=state_row)
                 state_row = next(state_rows, None)
                 state_push_count += 1
-                # By not returning the row, it will be treated for deletion, since session_id will be outdated
                 continue
 
             # Only data from source given
@@ -255,15 +258,14 @@ def _generate_paginated_push_rows(
                 data_push_count += 1
                 update_model_page_with_new(page, model_table, data_row=data_row)
                 data_row = next(rows, None)
-                total_count += 1
                 yield row
                 continue
 
             # Only state from target given
+            conn.execute(sa.update(model_table).where(model_table.c.id == state_row["id"]).values(pushed=None))
             state_push_count += 1
             update_model_page_with_new(page, model_table, state_row=state_row)
             state_row = next(state_rows, None)
-            # By not returning the row, it will be treated for deletion, since session_id will be outdated
 
     for result_row in _generate_rows():
         if push_counter is not None:
@@ -272,9 +274,6 @@ def _generate_paginated_push_rows(
             model_push_counter.update(1)
 
         yield result_row
-
-    # At exactly the limit, the reader may have stopped before the source reached EOF.
-    return limit is None or total_count < limit
 
 
 def _get_model_rows(
@@ -339,7 +338,7 @@ def read_rows(
     if initial_page_data is None:
         initial_page_data = {}
 
-    fully_scanned_models = yield from _get_model_rows(
+    deletion_models = yield from _get_model_rows(
         context,
         models,
         state.metadata,
@@ -355,7 +354,7 @@ def read_rows(
 
     yield PUSH_NOW
     yield from get_deleted_rows(
-        fully_scanned_models,
+        deletion_models,
         context,
         state.metadata,
         no_progress_bar=no_progress_bar,

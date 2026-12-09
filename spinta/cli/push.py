@@ -42,7 +42,7 @@ def push(
     ),
     dataset: str = Option(None, "-d", "--dataset", help="Push only specified dataset"),
     auth: str = Option(None, "-a", "--auth", help="Authorize as a client, defaults to {default_auth_client}"),
-    limit: int = Option(None, help="Limit the number of rows read from each paginated model."),
+    limit: int = Option(None, help="Limit the number of rows processed per paginated model, including deletions."),
     chunk_size: str = Option("1m", help="Push data in chunks (1b, 1k, 2m, ...), default: 1m"),
     stop_time: str | None = Option(
         None,

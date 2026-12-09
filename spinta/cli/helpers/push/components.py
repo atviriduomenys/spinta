@@ -14,7 +14,7 @@ class PushOperation(enum.Enum):
     PATCH = "patch"
     DELETE = "delete"
 
-    # Used for rows that do not need any changes (mainly used to know which rows need `session_id` updates
+    # Used for rows that do not need any changes (mainly used to know which rows need `session_id` updates)
     UNCHANGED = "unchanged"
 
 
