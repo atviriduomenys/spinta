@@ -57,7 +57,7 @@ sudo systemctl status nginx
 
 ## SSL konfigūracija
 
-Detalesnės instrukcijos apie tai, kaip konfigūruoti SSL sertifikatus ir kitus [Gunicorn](https://docs.gunicorn.org/en/stable/settings.html#ssl "Gunicorn SSL") ar [Nginx](https://nginx.org/en/docs/http/configuring_https_servers.html "Nginx SSL") parametrus rasite minėtų projektų dokumentacijoje.
+Detalesnės instrukcijos apie tai, kaip konfigūruoti SSL sertifikatus ir kitus [Gunicorn](https://gunicorn.org/reference/settings/#ssl "Gunicorn SSL") ar [Nginx](https://nginx.org/en/docs/http/configuring_https_servers.html "Nginx SSL") parametrus rasite minėtų projektų dokumentacijoje.
 
 Jei naudojate Let’s Encrypt sertifikatus, jų diegimą galima daryti certbot pagalba:
 
