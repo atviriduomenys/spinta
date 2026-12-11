@@ -30,6 +30,7 @@ def _iter_model_rows(
     metadata: sa.MetaData,
     limit: int = None,
     *,
+    models_read: list[Model],
     initial_page_data: dict = None,
     stop_on_error: bool = False,
     no_progress_bar: bool = False,
@@ -41,28 +42,41 @@ def _iter_model_rows(
     params = QueryParams()
     params.push = True
     for model in models:
+        model_errors = ErrorCounter(max_count=1)
         model_push_counter = None
         if not no_progress_bar:
             count = counts.get(model.name)
             model_push_counter = tqdm.tqdm(desc=model.name, ascii=True, total=count, leave=False)
 
-        if pagination_enabled(model):
-            page = commands.create_page(model.page, initial_page_data.get(model.model_type(), None))
-            rows = _read_rows_by_pages(
-                context, model, page, metadata, limit, stop_on_error, push_counter, model_push_counter, params=params
-            )
-            yield from rows
-        else:
-            stream = read_model_data(context, model, limit, stop_on_error, params=params)
-            for item in stream:
-                if push_counter is not None:
-                    push_counter.update(1)
-                if model_push_counter is not None:
-                    model_push_counter.update(1)
-                yield PushRow(model, item)
-
-        if model_push_counter is not None:
-            model_push_counter.close()
+        try:
+            if pagination_enabled(model):
+                page = commands.create_page(model.page, initial_page_data.get(model.model_type(), None))
+                yield from _read_rows_by_pages(
+                    context,
+                    model,
+                    page,
+                    metadata,
+                    limit,
+                    stop_on_error,
+                    push_counter,
+                    model_push_counter,
+                    params=params,
+                    model_read_errors=model_errors,
+                )
+            else:
+                for item in read_model_data(
+                    context, model, limit, stop_on_error, params=params, error_counter=model_errors
+                ):
+                    if push_counter is not None:
+                        push_counter.update(1)
+                    if model_push_counter is not None:
+                        model_push_counter.update(1)
+                    yield PushRow(model, item)
+        finally:
+            if model_push_counter is not None:
+                model_push_counter.close()
+        if not model_errors.has_errors():
+            models_read.append(model)
 
 
 def _get_model_rows(
@@ -71,6 +85,7 @@ def _get_model_rows(
     metadata: sa.MetaData,
     limit: int = None,
     *,
+    models_read: list[Model],
     initial_page_data: dict,
     stop_on_error: bool = False,
     no_progress_bar: bool = False,
@@ -97,6 +112,7 @@ def _get_model_rows(
         counts,
         metadata,
         limit,
+        models_read=models_read,
         initial_page_data=initial_page_data,
         stop_on_error=stop_on_error,
         no_progress_bar=no_progress_bar,
@@ -117,6 +133,7 @@ def read_rows(
     limit: int = None,
     *,
     timeout: tuple[float, float],
+    completed_models: list[Model] | None = None,
     stop_on_error: bool = False,
     retry_count: int = 5,
     no_progress_bar: bool = False,
@@ -125,12 +142,14 @@ def read_rows(
 ) -> Iterator[PushRow]:
     if initial_page_data is None:
         initial_page_data = {}
+    models_read: list[Model] = []
 
     yield from _get_model_rows(
         context,
         models,
         state.metadata,
         limit,
+        models_read=models_read,
         stop_on_error=stop_on_error,
         no_progress_bar=no_progress_bar,
         error_counter=error_counter,
@@ -139,7 +158,7 @@ def read_rows(
 
     yield PUSH_NOW
     yield from get_deleted_rows(
-        models,
+        models_read,
         context,
         state.metadata,
         no_progress_bar=no_progress_bar,
@@ -166,6 +185,9 @@ def read_rows(
         else:
             break
 
+    if completed_models is not None:
+        completed_models.extend(models_read)
+
 
 def _read_rows_by_pages(
     context: Context,
@@ -177,6 +199,8 @@ def _read_rows_by_pages(
     push_counter: tqdm.tqdm = None,
     model_push_counter: tqdm.tqdm = None,
     params: QueryParams = None,
+    *,
+    model_read_errors: ErrorCounter,
 ) -> Iterator[PushRow]:
     conn = context.get("push.state.conn")
     config = context.get("config")
@@ -184,11 +208,21 @@ def _read_rows_by_pages(
     size = get_page_size(config, model)
     model_table = metadata.tables[model.name]
     state_rows = _get_state_rows_with_page(context, deepcopy(page), model_table, size)
-    rows = read_model_data(context, model, page=deepcopy(page), limit=limit, stop_on_error=stop_on_error, params=params)
+    rows = read_model_data(
+        context,
+        model,
+        page=deepcopy(page),
+        limit=limit,
+        stop_on_error=stop_on_error,
+        params=params,
+        error_counter=model_read_errors,
+    )
     total_count = 0
     data_push_count = 0
     state_push_count = 0
     data_row = next(rows, None)
+    if model_read_errors.has_errors():
+        return
     state_row = next(state_rows, None)
 
     while True:
@@ -201,11 +235,20 @@ def _read_rows_by_pages(
 
         if data_push_count >= size or state_push_count >= size:
             state_rows = _get_state_rows_with_page(context, deepcopy(page), model_table, size)
-            rows = read_model_data(context, model, page=deepcopy(page), limit=limit, stop_on_error=stop_on_error)
+            rows = read_model_data(
+                context,
+                model,
+                page=deepcopy(page),
+                limit=limit,
+                stop_on_error=stop_on_error,
+                error_counter=model_read_errors,
+            )
 
             data_push_count = 0
             state_push_count = 0
             data_row = next(rows, None)
+            if model_read_errors.has_errors():
+                return
             state_row = next(state_rows, None)
 
         if data_row is None and state_row is None:

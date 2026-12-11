@@ -4,6 +4,21 @@ Changes
 2.4.0 (unreleased)
 =====================
 
+New features:
+
+- The ``:info/last_updated`` endpoint reports the last successful update
+  attempt for a model, including attempts with no changed records. Custom
+  publishers can record an attempt with ``POST``. After a completed push,
+  ``spinta push`` reports each model with no remaining errors. ``GET`` supports
+  models, datasets, and namespaces (`#2113`_).
+
+Bug fixes:
+
+- ``spinta push`` skips detected deletions for models whose source read fails.
+  A failed page fetch no longer marks unread rows for deletion on a later push.
+
+.. _#2113: https://github.com/atviriduomenys/spinta/issues/2113
+
 2.3.0 (2026-11-30)
 =====================
 

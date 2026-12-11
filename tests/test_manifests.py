@@ -1,5 +1,6 @@
 from spinta import commands
 from spinta.components import Context, Model
+from spinta.core.constants import SYSTEM_MODEL_NAMES
 from spinta.manifests.components import Manifest, get_manifest_object_names
 from spinta.testing.cli import SpintaCliRunner
 from spinta.testing.context import create_test_context
@@ -75,22 +76,6 @@ def test_manifest_loading(postgresql, rc, cli: SpintaCliRunner, tmp_path, reques
                 "": None,
                 "_schema": None,
             },
-            "model": {
-                "_ns": {
-                    "backend": "default",
-                },
-                "_schema": {
-                    "backend": "default",
-                },
-                "_schema/Version": {
-                    "backend": "default",
-                },
-                "_txn": {
-                    "backend": "default",
-                },
-                "Country": {
-                    "backend": "default",
-                },
-            },
+            "model": {name: {"backend": "default"} for name in SYSTEM_MODEL_NAMES | {"Country"}},
         },
     }
