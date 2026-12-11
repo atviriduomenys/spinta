@@ -107,6 +107,7 @@ def test_changes_include_compression_timestamp(
         compress_lifecycles(
             conn,
             table,
+            properties=node.properties,
             cutoff=compressed_at,
             batch_size=context.get("config").changelog_compression_batch_size,
             compressed_at=compressed_at,

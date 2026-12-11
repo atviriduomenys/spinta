@@ -7,7 +7,7 @@ from time import perf_counter
 from typing import Any
 
 import sqlalchemy as sa
-from multipledispatch import dispatch
+from multipledispatch import Dispatcher, dispatch
 from sqlalchemy.engine import Connection
 from tqdm import tqdm
 
@@ -17,19 +17,23 @@ from spinta.backends.constants import TableType
 from spinta.backends.postgresql.components import PostgreSQL
 from spinta.cli.helpers.message import cli_message
 from spinta.cli.helpers.script.helpers import ensure_store_is_loaded
-from spinta.components import Context, Model
+from spinta.components import Context, Model, Property
 from spinta.core.enums import Action
+from spinta.types.datatype import JSON, DataType, Denorm, File, Object, Ref
+from spinta.types.text.components import Text
 
 UPDATE_OPS = (Action.PATCH.value, Action.UPDATE.value, Action.UPSERT.value)
 TERMINAL_OPS = (Action.DELETE.value, Action.MOVE.value)
 ANCHOR_OPS = (Action.INSERT.value, Action.UPSERT.value)
+
+_merge_compression_value = Dispatcher("_merge_compression_value")
 
 
 @dataclass
 class CompressionRow:
     cid: int
     op: str
-    data: dict[str, Any]
+    data: Any
     compressed: bool
 
 
@@ -123,6 +127,7 @@ def _compress_model_changelog(
             processed_count = compress_lifecycles(
                 conn,
                 changelog_table,
+                properties=model.properties,
                 cutoff=cutoff,
                 compressed_at=compressed_at,
                 batch_size=batch_size,
@@ -195,6 +200,7 @@ def compress_lifecycles(
     conn: Connection,
     table: sa.Table,
     *,
+    properties: dict[str, Property],
     cutoff: datetime,
     batch_size: int,
     compressed_at: datetime | None = None,
@@ -218,6 +224,7 @@ def compress_lifecycles(
                 conn,
                 table,
                 batch,
+                properties=properties,
                 compressed_at=compressed_at,
                 progress_bar=progress_bar,
             )
@@ -228,6 +235,7 @@ def compress_lifecycles(
             conn,
             table,
             batch,
+            properties=properties,
             compressed_at=compressed_at,
             progress_bar=progress_bar,
         )
@@ -240,12 +248,14 @@ def compress_groups(
     table: sa.Table,
     groups: list[CompressionGroup],
     *,
+    properties: dict[str, Property],
     compressed_at: datetime,
     progress_bar: tqdm | None = None,
 ) -> int:
     mark_updates = []
     data_updates = []
     delete_cids = []
+    processed_count = 0
 
     for group in groups:
         rows = group.rows
@@ -258,18 +268,14 @@ def compress_groups(
         if target.cid != group.target_cid:
             raise RuntimeError(f"Expected target {group.target_cid}, got {target.cid}.")
 
-        if len(rows) == 1:
-            mark_updates.append(
-                {
-                    "cid": target.cid,
-                    "compressed_at": compressed_at,
-                }
-            )
-            if progress_bar is not None:
-                progress_bar.update(1)
-            continue
+        result_data = merge_compression_rows(rows, properties)
+        processed_count += len(rows)
+        if progress_bar is not None:
+            progress_bar.update(len(rows))
 
-        result_data = merge_compression_rows(rows)
+        if len(rows) == 1 and isinstance(target.data, dict):
+            mark_updates.append({"cid": target.cid, "compressed_at": compressed_at})
+            continue
 
         data_updates.append(
             {
@@ -278,13 +284,9 @@ def compress_groups(
                 "compressed_at": compressed_at,
             }
         )
-
         delete_cids.extend(row.cid for row in rows[:-1])
-        if progress_bar is not None:
-            progress_bar.update(len(rows))
 
-    # Single-row lifecycle:
-    # only mark target as compressed.
+    # A single row with an object payload only needs a timestamp.
     if mark_updates:
         stmt = (
             sa.update(table)
@@ -299,8 +301,7 @@ def compress_groups(
             mark_updates,
         )
 
-    # Multi-row lifecycle:
-    # replace target data + mark compressed.
+    # Write merged patches and normalize non-object payloads.
     if data_updates:
         stmt = (
             sa.update(table)
@@ -322,12 +323,14 @@ def compress_groups(
 
         conn.execute(stmt)
 
-    return sum(len(group.rows) for group in groups)
+    return processed_count
 
 
 def merge_compression_rows(
     rows: list[CompressionRow],
+    properties: dict[str, Property],
 ) -> dict[str, Any]:
+    """Combine deltas, treating payloads without named fields as empty patches."""
     if not rows:
         raise ValueError("Cannot compress an empty group.")
 
@@ -335,19 +338,84 @@ def merge_compression_rows(
     for row in rows:
         if row.op not in UPDATE_OPS:
             raise ValueError(f"Unexpected compression operation: {row.op!r}")
-        # All three operations store deltas, including explicit values for resets.
-        _merge_compression_patch(data, row.data)
-
+        if isinstance(row.data, dict):
+            _merge_compression_patch(data, row.data, properties)
     return data
 
 
-def _merge_compression_patch(target: dict[str, Any], patch: dict[str, Any]) -> None:
-    """Merge objects recursively into the accumulated payload; replace other values."""
+def _merge_compression_patch(
+    target: dict[str, Any],
+    patch: dict[str, Any],
+    properties: dict[str, Property],
+) -> None:
     for key, value in patch.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
-            _merge_compression_patch(target[key], value)
-        else:
-            target[key] = deepcopy(value)
+        prop = properties.get(key)
+        dtype = prop.dtype if prop is not None else None
+        _merge_compression_value(dtype, value=value, target=target, key=key)
+
+
+@_merge_compression_value.register(object)
+def _merge_default_value(dtype: DataType | None, *, value: Any, target: dict[str, Any], key: str) -> None:
+    # Apply the original merge rule when the current schema cannot describe the value.
+    previous = target.get(key)
+    if isinstance(previous, dict) and isinstance(value, dict):
+        _merge_compression_patch(previous, value, {})
+    else:
+        target[key] = deepcopy(value)
+
+
+@_merge_compression_value.register(JSON)
+def _merge_json_value(dtype: JSON, *, value: Any, target: dict[str, Any], key: str) -> None:
+    target[key] = deepcopy(value)
+
+
+@_merge_compression_value.register(Denorm)
+def _merge_denorm_value(dtype: Denorm, *, value: Any, target: dict[str, Any], key: str) -> None:
+    _merge_compression_value(dtype.rel_prop.dtype, value=value, target=target, key=key)
+
+
+@_merge_compression_value.register(Text)
+def _merge_text_value(dtype: Text, *, value: Any, target: dict[str, Any], key: str) -> None:
+    if _matches_text_shape(dtype, value) and _matches_text_shape(dtype, target.get(key)):
+        target[key] = deepcopy(value)
+    else:
+        _merge_default_value(dtype, value=value, target=target, key=key)
+
+
+def _matches_text_shape(dtype: Text, value: Any) -> bool:
+    return value is None or (
+        isinstance(value, dict) and all(lang in dtype.langs or (lang == "" and "C" in dtype.langs) for lang in value)
+    )
+
+
+@_merge_compression_value.register(Object)
+def _merge_object_value(dtype: Object, *, value: Any, target: dict[str, Any], key: str) -> None:
+    _merge_compression_children(target, key, value, dtype.properties)
+
+
+@_merge_compression_value.register(Ref)
+def _merge_ref_value(dtype: Ref, *, value: Any, target: dict[str, Any], key: str) -> None:
+    children = {prop.name: prop for prop in dtype.refprops} | dtype.properties
+    _merge_compression_children(target, key, value, children)
+
+
+@_merge_compression_value.register(File)
+def _merge_file_value(dtype: File, *, value: Any, target: dict[str, Any], key: str) -> None:
+    _merge_compression_children(target, key, value, {})
+
+
+def _merge_compression_children(
+    target: dict[str, Any],
+    key: str,
+    value: Any,
+    properties: dict[str, Property],
+) -> None:
+    if not isinstance(value, dict):
+        target[key] = deepcopy(value)
+        return
+    if not isinstance(target.get(key), dict):
+        target[key] = {}
+    _merge_compression_patch(target[key], value, properties)
 
 
 def iter_compression_groups(

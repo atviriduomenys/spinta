@@ -20,13 +20,14 @@ from spinta.cli.helpers.admin.scripts import compress_changelogs as compression
 from spinta.cli.helpers.script.components import ScriptStatus
 from spinta.cli.helpers.script.helpers import script_check_status_message
 from spinta.cli.helpers.upgrade.components import Script as UpgradeScript
-from spinta.components import Context, Model
+from spinta.components import Context, Model, Property
 from spinta.core.config import RawConfig
 from spinta.testing.cli import SpintaCliRunner, result_contains
 from spinta.testing.client import create_test_client
 from spinta.testing.data import send
 from spinta.testing.manifest import bootstrap_manifest
 from spinta.testing.tabular import create_tabular_manifest
+from spinta.types.datatype import Object
 
 CREATED_AT = datetime(2020, 1, 1)
 COMPRESSED_AT = datetime(2020, 2, 1)
@@ -43,15 +44,34 @@ def changelog(
         context,
         manifest_path,
         """
-        d | r | b | m | property | type   | access
-        datasets/compression/tests |    |
-          |   |   | Country     |        |
-          |   |   |   | name    | string | open
-          |   |   | City        |        |
-          |   |   |   | name    | string | open
-        datasets/compression/disabled | |
-          |   |   | Country     |        |
-          |   |   |   | name    | string | open
+        d | r | b | m | property | type    | ref  | access
+        datasets/compression/tests |     |       |
+          |   |   | Country      |         |      |
+          |   |   |   | name     | string  |      | open
+          |   |   |   | title@lt | string  |      | open
+          |   |   |   | title@en | string  |      | open
+          |   |   |   | payload  | json    |      | open
+          |   |   |   | nested   | object  |      | open
+          |   |   |   | nested.a | integer |      | open
+          |   |   |   | nested.b | integer |      | open
+          |   |   |   | nested.c | integer |      | open
+          |   |   |   | nested.discard      | integer | | open
+          |   |   |   | nested.keep         | integer | | open
+          |   |   |   | nested.new          | integer | | open
+          |   |   |   | nested.child        | object  | | open
+          |   |   |   | nested.child.b      | integer | | open
+          |   |   |   | nested.child.d      | integer | | open
+          |   |   |   | nested.child.shared | string  | | open
+          |   |   |   | nested.title@lt     | string  | | open
+          |   |   |   | nested.title@en     | string  | | open
+          |   |   |   | nested.value        | json    | | open
+          |   |   |   | city      | ref     | City | open
+          |   |   |   | city.name |         |      | open
+          |   |   | City         |         |      |
+          |   |   |   | name     | string  |      | open
+        datasets/compression/disabled |  |       |
+          |   |   | Country      |         |      |
+          |   |   |   | name     | string  |      | open
         """,
     )
     context = bootstrap_manifest(
@@ -437,7 +457,7 @@ def test_compress_nested_payloads_merge_recursively(changelog: ChangelogFixture,
 @pytest.mark.parametrize(
     "previous, replacement, expected",
     [
-        ({"a": 1}, {}, {"a": 1}),
+        ({"a": 1}, {}, {}),
         ({"a": 1}, None, None),
         (None, {"b": 2}, {"b": 2}),
         ({"a": 1}, "new", "new"),
@@ -500,27 +520,165 @@ def test_compress_incremental_nested_patches_preserve_previously_compressed_keys
     assert read_changelog(backend, table) == [rows[0], compressed_row(rows[3], {"nested": {"a": 1, "b": 2, "c": 3}})]
 
 
+def test_compress_replaces_text_and_json_and_preserves_object_and_ref_deltas(changelog: ChangelogFixture) -> None:
+    context, backend, _, table = changelog
+    old_title = {"lt": "Senas", "en": "Old"}
+    new_title = {"lt": "Naujas"}
+    old_payload = {"inner": {"removed": True, "value": 1}}
+    new_payload = {"inner": {"value": 2}}
+    city_id = str(UUID(int=20))
+    rows = [
+        changelog_row(1, "insert"),
+        changelog_row(
+            2,
+            "patch",
+            {
+                "title": old_title,
+                "payload": old_payload,
+                "nested": {"title": old_title, "value": old_payload, "a": 1},
+                "city": {"_id": city_id},
+            },
+        ),
+        changelog_row(
+            3,
+            "patch",
+            {
+                "title": new_title,
+                "payload": new_payload,
+                "nested": {"title": new_title, "value": new_payload, "b": 2},
+                "city": {"name": "Vilnius"},
+            },
+        ),
+    ]
+    with backend.begin() as conn:
+        conn.execute(table.insert(), rows)
+
+    compression.compress_changelogs(context, cutoff=COMPRESSED_AT, compressed_at=COMPRESSED_AT)
+
+    assert read_changelog(backend, table) == [
+        rows[0],
+        compressed_row(
+            rows[2],
+            {
+                "title": new_title,
+                "payload": new_payload,
+                "nested": {"title": new_title, "value": new_payload, "a": 1, "b": 2},
+                "city": {"_id": city_id, "name": "Vilnius"},
+            },
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "previous, update, expected",
+    [
+        ({"legacy": {"a": 1}}, {"legacy": {"b": 2}}, {"legacy": {"a": 1, "b": 2}}),
+        (
+            {"nested": {"legacy": {"a": 1}}},
+            {"nested": {"legacy": {"b": 2}}},
+            {"nested": {"legacy": {"a": 1, "b": 2}}},
+        ),
+        ({"name": {"a": 1}}, {"name": {"b": 2}}, {"name": {"a": 1, "b": 2}}),
+        ({"nested": "historical scalar"}, {"nested": {"b": 2}}, {"nested": {"b": 2}}),
+        (
+            {"title": {"former_child": {"a": 1}}},
+            {"title": {"lt": "Naujas"}},
+            {"title": {"former_child": {"a": 1}, "lt": "Naujas"}},
+        ),
+    ],
+)
+def test_compress_uses_default_merge_for_historical_values(
+    changelog: ChangelogFixture, previous: dict[str, Any], update: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    context, backend, _, table = changelog
+    rows = [
+        changelog_row(1, "insert"),
+        changelog_row(2, "patch", {**previous, "payload": {"old": True}}),
+        changelog_row(3, "patch", {**update, "payload": {"new": True}}),
+    ]
+    with backend.begin() as conn:
+        conn.execute(table.insert(), rows)
+
+    compression.compress_changelogs(context, cutoff=COMPRESSED_AT, compressed_at=COMPRESSED_AT)
+
+    assert read_changelog(backend, table) == [rows[0], compressed_row(rows[2], {**expected, "payload": {"new": True}})]
+
+
+@pytest.mark.parametrize("payload", [None, ["historical value"]])
+@pytest.mark.parametrize("has_previous_updates", [False, True])
+def test_compress_defaults_non_object_payload_to_empty_patch(
+    changelog: ChangelogFixture, payload: Any, has_previous_updates: bool
+) -> None:
+    context, backend, _, table = changelog
+    previous_data = {"a": 1, "b": 2} if has_previous_updates else {}
+    rows = [
+        changelog_row(1, "insert"),
+        *(changelog_row(cid, "patch", {key: value}) for cid, (key, value) in enumerate(previous_data.items(), 2)),
+        {**changelog_row(4, "patch"), "data": payload},
+        changelog_row(5, "patch", {"name": "New"}),
+    ]
+    with backend.begin() as conn:
+        conn.execute(table.insert(), rows)
+
+    compression.compress_changelogs(context, cutoff=rows[-2]["datetime"], compressed_at=COMPRESSED_AT)
+    assert read_changelog(backend, table) == [rows[0], compressed_row(rows[-2], previous_data), rows[-1]]
+
+    later_run = COMPRESSED_AT + timedelta(days=1)
+    compression.compress_changelogs(context, cutoff=COMPRESSED_AT, compressed_at=later_run)
+    assert read_changelog(backend, table) == [
+        rows[0],
+        {**rows[-1], "_compressed": later_run, "data": {**previous_data, "name": "New"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    "original, reset, delta",
+    [
+        ({"city": {"_id": str(UUID(int=20))}}, {"city": None}, {"city": {"name": "Vilnius"}}),
+        ({"nested": {"a": 1}}, {"nested": None}, {"nested": {"b": 2}}),
+    ],
+)
+def test_compress_replaces_structural_reset_with_later_value(
+    changelog: ChangelogFixture, original: dict[str, Any], reset: dict[str, Any], delta: dict[str, Any]
+) -> None:
+    context, backend, _, table = changelog
+    rows = [
+        changelog_row(1, "insert"),
+        changelog_row(2, "patch", original),
+        changelog_row(3, "patch", reset),
+        changelog_row(4, "patch", delta),
+    ]
+    with backend.begin() as conn:
+        conn.execute(table.insert(), rows)
+
+    compression.compress_changelogs(context, cutoff=COMPRESSED_AT, compressed_at=COMPRESSED_AT)
+    assert read_changelog(backend, table) == [rows[0], compressed_row(rows[3], delta)]
+
+
 @pytest.mark.parametrize("first_action", ["patch", "update"])
 def test_merge_nested_compression_payloads_does_not_mutate_source_rows(first_action: str) -> None:
+    nested = Property()
+    nested.dtype = Object()
+    nested.dtype.properties = {}
     rows = [
         compression.CompressionRow(1, first_action, {"nested": {"a": 1}}, False),
         compression.CompressionRow(2, "update", {"nested": {"b": 2}}, False),
         compression.CompressionRow(3, "upsert", {"nested": {"c": 3}}, False),
     ]
     original = deepcopy(rows)
-    assert compression.merge_compression_rows(rows) == {"nested": {"a": 1, "b": 2, "c": 3}}
+    assert compression.merge_compression_rows(rows, {"nested": nested}) == {"nested": {"a": 1, "b": 2, "c": 3}}
     assert rows == original
 
 
 @pytest.mark.parametrize("action", ["insert", "delete", "move"])
 def test_merge_compression_rows_rejects_non_update_actions(action: str) -> None:
     with pytest.raises(ValueError, match="Unexpected compression operation"):
-        compression.merge_compression_rows([compression.CompressionRow(1, action, {}, False)])
+        compression.merge_compression_rows([compression.CompressionRow(1, action, {}, False)], {})
 
 
 def test_merge_compression_rows_rejects_empty_history() -> None:
     with pytest.raises(ValueError, match="Cannot compress an empty group"):
-        compression.merge_compression_rows([])
+        compression.merge_compression_rows([], {})
 
 
 def test_compress_first_upsert_is_an_anchor(changelog: ChangelogFixture) -> None:
@@ -731,6 +889,7 @@ def test_model_compression_rolls_back_retention_and_compression_on_error(
         conn: Connection,
         changelog_table: sa.Table,
         *,
+        properties: dict[str, Property],
         cutoff: datetime,
         compressed_at: datetime,
         batch_size: int,
@@ -740,6 +899,7 @@ def test_model_compression_rolls_back_retention_and_compression_on_error(
             compress_lifecycles(
                 conn,
                 changelog_table,
+                properties=properties,
                 cutoff=cutoff,
                 compressed_at=compressed_at,
                 batch_size=batch_size,
