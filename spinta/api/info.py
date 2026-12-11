@@ -72,9 +72,10 @@ def _read_update_times(context: Context, manifest: Manifest, model_names: list[s
     model_info = commands.get_model(context, manifest, MODEL_INFO_NAME)
     backend = model_info.backend
     context.attach("transaction", validate_and_return_transaction, context, backend)
-    query = Expr("or", *(Expr("eq", bind("model"), name) for name in model_names))
+    query = Expr("eq", bind("model"), model_names[0]) if len(model_names) == 1 else None
+    requested = set(model_names)
     rows = commands.getall(context, model_info, backend, query=query)
-    return {row["model"]: fix_data_for_json(row["last_updated_at"]) for row in rows}
+    return {row["model"]: fix_data_for_json(row["last_updated_at"]) for row in rows if row["model"] in requested}
 
 
 async def info_api_post(context: Context, request: Request, params: UrlParams, manifest: Manifest) -> Response:

@@ -61,7 +61,7 @@ def _iter_model_rows(
                     push_counter,
                     model_push_counter,
                     params=params,
-                    error_counter=model_errors,
+                    model_read_errors=model_errors,
                 )
             else:
                 for item in read_model_data(
@@ -200,7 +200,7 @@ def _read_rows_by_pages(
     model_push_counter: tqdm.tqdm = None,
     params: QueryParams = None,
     *,
-    error_counter: ErrorCounter | None = None,
+    model_read_errors: ErrorCounter,
 ) -> Iterator[PushRow]:
     conn = context.get("push.state.conn")
     config = context.get("config")
@@ -215,12 +215,14 @@ def _read_rows_by_pages(
         limit=limit,
         stop_on_error=stop_on_error,
         params=params,
-        error_counter=error_counter,
+        error_counter=model_read_errors,
     )
     total_count = 0
     data_push_count = 0
     state_push_count = 0
     data_row = next(rows, None)
+    if model_read_errors.has_errors():
+        return
     state_row = next(state_rows, None)
 
     while True:
@@ -239,12 +241,14 @@ def _read_rows_by_pages(
                 page=deepcopy(page),
                 limit=limit,
                 stop_on_error=stop_on_error,
-                error_counter=error_counter,
+                error_counter=model_read_errors,
             )
 
             data_push_count = 0
             state_push_count = 0
             data_row = next(rows, None)
+            if model_read_errors.has_errors():
+                return
             state_row = next(state_rows, None)
 
         if data_row is None and state_row is None:
