@@ -4070,3 +4070,40 @@ def test_push_with_ref_primary_key(
 
     remote.app.delete("https://example.com/level4dataset/ref/City/:wipe")
     remote.app.delete("https://example.com/level4dataset/ref/Country/:wipe")
+
+
+def test_push_money_keeps_exact_amount(context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, request):
+    # More digits than float can hold, the update changes only the last one
+    with create_sqlite_db(
+        {"price": [sa.Column("id", sa.Integer, primary_key=True), sa.Column("amount", sa.Text)]}
+    ) as db:
+        db.write("price", [{"id": 1, "amount": "9007199254740993.01"}])
+        create_tabular_manifest(
+            context,
+            tmp_path / "manifest.csv",
+            striptable("""
+        d | r | b | m | property | type    | ref | source | level | access
+        moneypush                |         |     |        |       |
+          | db                   | sql     |     |        |       |
+          |   |   | Price        |         | id  | price  | 4     |
+          |   |   |   | id       | integer |     | id     | 4     | open
+          |   |   |   | amount   | money   | EUR | amount | 4     | open
+        """),
+        )
+        localrc = create_rc(rc, tmp_path, db)
+        remote = configure_remote_server(cli, localrc, rc, tmp_path, responses, remove_source=False)
+        request.addfinalizer(remote.app.context.wipe_all)
+        remote.app.authmodel("moneypush/Price", ["getall"])
+        state = tmp_path / "push.sqlite"
+        args = ["push", "-d", "moneypush", "-o", remote.url, "--credentials", remote.credsfile]
+        args += ["--state", str(state), "--no-progress-bar"]
+
+        result = cli.invoke(localrc, args)
+        assert result.exit_code == 0
+        assert listdata(remote.app.get("moneypush/Price"), "amount") == ["9007199254740993.01 EUR"]
+
+        with db.engine.begin() as conn:
+            conn.execute(sa.text("UPDATE price SET amount = '9007199254740993.02'"))
+        result = cli.invoke(localrc, args)
+        assert result.exit_code == 0
+        assert listdata(remote.app.get("moneypush/Price"), "amount") == ["9007199254740993.02 EUR"]

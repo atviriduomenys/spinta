@@ -11,13 +11,12 @@ class ResultBuilder(Env):
     data: dict  # Whole row from database.
     params: dict  # Needed for prepare=param(..)
 
-    def init(self, this: Any, prop: Property, data: dict, params: dict) -> "ResultBuilder":
-        return self(
-            this=this,
-            prop=prop,
-            data=data,
-            params=params,
-        )
+    def init(self, this: Any, prop: Property, data: dict, params: dict | None = None) -> "ResultBuilder":
+        scope = {"this": this, "prop": prop, "data": data}
+        # Shared evaluator re-inits without `params`, keep the ones already given
+        if params is not None:
+            scope["params"] = params
+        return self(**scope)
 
 
 class EnumResultBuilder(Env):

@@ -10,7 +10,18 @@ from shapely.geometry.base import BaseGeometry
 
 from spinta.core.ufuncs import Expr, ufunc
 from spinta.exceptions import InvalidBase64String, InvalidValue, NotImplementedFeature, UnableToCast
-from spinta.types.datatype import Binary, Boolean, DataType, Date, DateTime, Integer, Number, String, Time
+from spinta.types.datatype import (
+    Binary,
+    Boolean,
+    DataType,
+    Date,
+    DateTime,
+    Integer,
+    Number,
+    String,
+    Time,
+    format_money,
+)
 from spinta.types.geometry.components import Geometry
 from spinta.ufuncs.querybuilder.components import Selected
 from spinta.ufuncs.resultbuilder.components import ResultBuilder
@@ -45,8 +56,7 @@ def money(env: ResultBuilder, amount: Selected, currency: Selected) -> str | Non
     currency = _money_operand(env, currency)
     if amount is None:
         return None
-    amount = _money_amount(env, amount)
-    return f"{amount} {currency}" if currency else str(amount)
+    return format_money(_money_amount(env, amount), currency)
 
 
 def _money_amount(env: ResultBuilder, amount: Any) -> Decimal:

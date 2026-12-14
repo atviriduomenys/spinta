@@ -51,6 +51,7 @@ from tests.manifests.open_api.conftest import (
     MANIFEST_WITH_INTEGER_ID,
     MANIFEST_WITH_INTERMEDIATE_TABLE,
     MANIFEST_WITH_MISDECLARED_PREFIX,
+    MANIFEST_WITH_MONEY,
     MANIFEST_WITH_NESTED_OBJECT_REF,
     MANIFEST_WITH_NESTED_REF_LEVELS,
     MANIFEST_WITH_NESTED_REFERENCE_PROPERTIES,
@@ -1383,6 +1384,20 @@ def test_whole_number_identifier_is_bounded(open_manifest_path_factory):
     _validate(2**63 - 1, identifier)
     with pytest.raises(ValidationError):
         _validate(2**63, identifier)
+
+
+def test_money_is_an_exact_decimal_string(open_manifest_path_factory):
+    """`money` is answered as `123.45 EUR`, a string, so the amount stays exact."""
+    open_api_spec = _service_spec(open_manifest_path_factory, manifest_data=MANIFEST_WITH_MONEY)
+
+    salis = open_api_spec["components"]["schemas"]["ds_Salis"]
+    money = salis["properties"]["biudzetas"]
+
+    assert money["type"] == "string"
+    _validate(salis["example"]["biudzetas"], money)
+    _validate("0.0000001 EUR", money)
+    with pytest.raises(ValidationError):
+        _validate(99.99, money)
 
 
 def test_composite_identifier_example_holds_every_key(open_manifest_path_factory):

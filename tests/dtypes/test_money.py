@@ -69,6 +69,7 @@ def test_money_manifest(manifest_type: str, tmp_path: Path, rc: RawConfig):
         ("123.45", Decimal("123.45")),
         ("123 EUR", Decimal("123")),
         ("123.45 EUR", Decimal("123.45")),
+        ("0.0000001 EUR", Decimal("0.0000001")),
     ],
 )
 def test_money_load(tmp_path: Path, rc: RawConfig, value: object, expected: Decimal | None):
@@ -353,6 +354,34 @@ def test_money_csv_precision(rc: RawConfig, fs: AbstractFileSystem):
     assert listdata(resp, "name") == ["Kava"]
 
 
+def test_money_prepare_csv_prepared_operand(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,amount,currency\nDuona,1.99,EUR\nKava,0.0000001,USD")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare                 | access
+    example                  |          |      |                       |                         |
+      | res                  | dask/csv |      | memory://products.csv |                         |
+      |   |   | Product      |          | name |                       |                         |
+      |   |   |   | name     | string   |      | name                  |                         | open
+      |   |   |   | amount   | number   |      | amount                |                         | private
+      |   |   |   | currency | string   |      | currency              | cast()                  | private
+      |   |   |   | price    | money    |      |                       | money(amount, currency) | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        # Fixed point, not `1E-7 USD`
+        ("Kava", "0.0000001 USD"),
+    ]
+
+
 def test_money_prepare_csv_given_currency(rc: RawConfig, fs: AbstractFileSystem):
     fs.pipe("products.csv", b"name,amount\nDuona,1.99\nKava,5")
     context, manifest = prepare_manifest(
@@ -497,3 +526,19 @@ def test_money_prepare_postgresql(
         ("Duona", "1.99 EUR"),
         ("Kava", "5 USD"),
     ]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (Decimal("0.0000001"), "0.0000001 EUR"),
+        (Decimal("1E+3"), "1000 EUR"),
+        (Decimal("123.40"), "123.40 EUR"),
+    ],
+)
+def test_money_dump(tmp_path: Path, rc: RawConfig, value: Decimal, expected: str):
+    manifest = load_manifest(rc, MANIFEST, tmp_path=tmp_path)
+    dtype = manifest.get_objects()["model"]["datasets/gov/example/Product"].properties["price"].dtype
+    assert dtype.dump(value) == expected
+    # Dumped value loads back to the same amount
+    assert dtype.load(expected) == value

@@ -160,7 +160,14 @@ class Number(DataType):
     pass
 
 
-_money_re = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$")
+MONEY_PATTERN = r"^([+-]?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$"
+_money_re = re.compile(MONEY_PATTERN)
+
+
+def format_money(amount: Decimal, currency: str | None) -> str:
+    # Fixed point, because `1E-7` would not load back
+    amount = format(amount, "f")
+    return f"{amount} {currency}" if currency else amount
 
 
 class Money(Number):
@@ -189,7 +196,7 @@ class Money(Number):
 
     def dump(self, value: Decimal) -> str:
         # A string, because float() would round large amounts
-        return f"{value} {self.prop.unit}" if self.prop.unit else str(value)
+        return format_money(value, self.prop.unit)
 
 
 class Boolean(DataType):
