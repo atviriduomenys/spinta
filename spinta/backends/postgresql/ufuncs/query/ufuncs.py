@@ -40,6 +40,7 @@ from spinta.types.datatype import (
     File,
     Inherit,
     Integer,
+    Money,
     Number,
     Object,
     PrimaryKey,
@@ -66,9 +67,10 @@ def _gather_selected_properties(env: PgQueryBuilder):
     return result
 
 
-def _get_property_for_select(env: PgQueryBuilder, name: str):
+def _get_property_for_select(env: PgQueryBuilder, name: str, *, nested: bool = False):
     prop = env.model.properties.get(name)
-    if prop and authorized(env.context, prop, Action.SEARCH):
+    # Nested properties are dependencies of a prepare function, not exposed
+    if prop and (nested or authorized(env.context, prop, Action.SEARCH)):
         return prop
     else:
         raise FieldNotInResource(env.model, property=name)
@@ -108,12 +110,12 @@ def select(env, arg: Star) -> None:
 
 
 @ufunc.resolver(PgQueryBuilder, Bind)
-def select(env, arg):
+def select(env, arg, *, nested: bool = False):
     if arg.name == "_type":
         return Selected(None, env.model.properties["_type"])
     if arg.name == "_page":
         return None
-    prop = _get_property_for_select(env, arg.name)
+    prop = _get_property_for_select(env, arg.name, nested=nested)
     if not expanded(env, prop):
         return Selected(None, prop, prep=[])
     return env.call("select", prop)
@@ -625,6 +627,12 @@ def compare(env, op, dtype, value):
 @ufunc.resolver(PgQueryBuilder, (Integer, Number), (int, float), names=COMPARE_EQUATIONS)
 def compare(env, op, dtype, value):
     return _compare(env, op, dtype, value)
+
+
+@ufunc.resolver(PgQueryBuilder, Money, (int, float, str), names=COMPARE_EQUATIONS)
+def compare(env, op, dtype, value):
+    # Compared as NUMERIC; a quoted value keeps more digits than float can
+    return _compare(env, op, dtype, dtype.load(value))
 
 
 @ufunc.resolver(PgQueryBuilder, DateTime, str, names=COMPARE_EQUATIONS)
@@ -1327,6 +1335,6 @@ def point(env: PgQueryBuilder, x: Bind, y: Bind) -> Expr:
 def money(env: PgQueryBuilder, amount: Bind, currency: Bind) -> Expr:
     return Expr(
         "money",
-        env.call("select", amount),
-        env.call("select", currency),
+        env.call("select", amount, nested=True),
+        env.call("select", currency, nested=True),
     )

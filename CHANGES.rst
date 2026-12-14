@@ -18,10 +18,15 @@ New features:
 - New ``money`` data type. The currency code (ISO 4217, for example ``EUR``)
   is given in ``property.ref`` and only the amount is stored, as an exact
   ``NUMERIC`` value in PostgreSQL. Values can be given as ``123.45`` or
-  ``123.45 EUR``; a value in another currency is rejected. Without ``ref``,
-  the value is computed from two other properties with
-  ``prepare: money(amount, currency)`` and returned as ``123.45 EUR``
-  (`#40`_).
+  ``123.45 EUR``; a value in another currency is rejected. Unlike
+  ``number``, which is a float, ``money`` is always handled as an exact
+  decimal: amounts are read from CSV sources, compared in filters, written to
+  the change log and returned as ``123.45 EUR`` strings without passing
+  through float. JSON numbers and unquoted query values are parsed as float,
+  so amounts with more than 15 significant digits must be given as strings,
+  for example ``price="123.45"``. Without ``ref``, the value is computed from
+  two other properties with ``prepare: money(amount, currency)``, which may be
+  private (`#40`_).
 
 Improvements:
 

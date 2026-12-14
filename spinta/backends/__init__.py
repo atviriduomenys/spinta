@@ -65,6 +65,7 @@ from spinta.types.datatype import (
     File,
     Inherit,
     Integer,
+    Money,
     Number,
     Object,
     PageType,
@@ -1380,6 +1381,20 @@ def prepare_dtype_for_response(
     return float(value)
 
 
+@commands.prepare_dtype_for_response.register(Context, Format, Money, decimal.Decimal)
+def prepare_dtype_for_response(
+    context: Context,
+    fmt: Format,
+    dtype: Money,
+    value: decimal.Decimal,
+    *,
+    data: dict[str, Any],
+    action: Action,
+    select: dict = None,
+):
+    return dtype.dump(value)
+
+
 @commands.prepare_dtype_for_response.register(Context, Format, Inherit, object)
 def prepare_dtype_for_response(
     context: Context,
@@ -1858,6 +1873,22 @@ def cast_backend_to_python(context: Context, dtype: Number, backend: Backend, da
         except Exception:
             return data
     return data
+
+
+@commands.cast_backend_to_python.register(Context, Money, Backend, object)
+def cast_backend_to_python(context: Context, dtype: Money, backend: Backend, data: Any, **kwargs) -> Any:
+    if is_nan(data):
+        return None
+    # Without a fixed currency, `money()` prepare gives an already formatted string
+    if dtype.prop.unit is None or isinstance(data, bool):
+        return data
+    # Dask reads whole numbers as float when a column has empty cells
+    if isinstance(data, float) and data.is_integer():
+        data = int(data)
+    try:
+        return dtype.load(data)
+    except exceptions.InvalidValue:
+        return data
 
 
 @commands.cast_backend_to_python.register(Context, Binary, Backend, str)

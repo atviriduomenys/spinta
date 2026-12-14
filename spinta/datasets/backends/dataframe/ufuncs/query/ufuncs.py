@@ -33,7 +33,7 @@ from spinta.exceptions import (
     SourceCannotBeList,
     SourceOrPrepareNotAllowed,
 )
-from spinta.types.datatype import Boolean, DataType, ExternalRef, Integer, Number, PrimaryKey, Ref
+from spinta.types.datatype import Boolean, DataType, ExternalRef, Integer, Money, Number, PrimaryKey, Ref
 from spinta.types.text.components import Text
 from spinta.ufuncs.components import ForeignProperty
 from spinta.ufuncs.querybuilder.helpers import process_literal_value
@@ -605,6 +605,13 @@ def eq_(env: DaskDataFrameQueryBuilder, dtype: Integer, obj: object) -> Series:
 def eq_(env: DaskDataFrameQueryBuilder, dtype: Number, obj: object) -> Series:
     name = dtype.prop.external.name
     return env.dataframe[name] == obj
+
+
+@ufunc.resolver(DaskDataFrameQueryBuilder, Money, object, name="eq")
+def eq_(env: DaskDataFrameQueryBuilder, dtype: Money, obj: object) -> Series:
+    # Money columns hold Decimal, and Decimal("0.1") != 0.1
+    name = dtype.prop.external.name
+    return env.dataframe[name] == dtype.load(obj)
 
 
 @ufunc.resolver(DaskDataFrameQueryBuilder, Boolean, object, name="eq")

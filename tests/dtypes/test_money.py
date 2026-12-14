@@ -158,13 +158,61 @@ def test_money_postgresql(
 
     resp = app.get(f"/{model}?sort(name)")
     assert listdata(resp, "name", "price", sort=False) == [
-        ("Duona", 1.99),
-        ("Pienas", 0.1),
-        ("Sviestas", 3.3),
+        ("Duona", "1.99 EUR"),
+        ("Pienas", "0.1 EUR"),
+        ("Sviestas", "3.30 EUR"),
     ]
 
     resp = app.get(f"/{model}?price>1&sort(price)")
     assert listdata(resp, "name", sort=False) == ["Duona", "Sviestas"]
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_postgresql_precision(
+    manifest_type: str,
+    tmp_path: Path,
+    rc: RawConfig,
+    postgresql: str,
+    request: FixtureRequest,
+):
+    context = bootstrap_manifest(
+        rc,
+        """
+    d | r | b | m | property          | type   | ref
+    backends/postgres/dtypes/money    |        |
+      |   |   | Product               |        |
+      |   |   |   | price             | money  | EUR
+    """,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/Product"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "getall", "search", "changes"])
+
+    # More digits than float can hold
+    price = "9007199254740993.01 EUR"
+    for value in [price, "9007199254740993.02"]:
+        resp = app.post(f"/{model}", json={"price": value})
+        assert resp.status_code == 201, resp.json()
+    assert resp.json()["price"] == "9007199254740993.02 EUR"
+
+    # Quoted values are compared exactly, unquoted ones would be parsed as float
+    resp = app.get(f'/{model}?price="9007199254740993.01"')
+    assert listdata(resp, "price") == [price]
+    resp = app.get(f'/{model}?price>"9007199254740993.01"')
+    assert listdata(resp, "price") == ["9007199254740993.02 EUR"]
+    resp = app.get(f"/{model}?price>1.5")
+    assert len(listdata(resp, "price")) == 2
+
+    resp = app.get(f"/{model}?sort(price)")
+    assert listdata(resp, "price", sort=False) == [price, "9007199254740993.02 EUR"]
+
+    resp = app.get(f"/{model}/:changes")
+    assert [change["price"] for change in resp.json()["_data"]] == [price, "9007199254740993.02 EUR"]
 
 
 MANIFEST_PREPARE = """
@@ -222,6 +270,116 @@ def test_money_prepare_csv(rc: RawConfig, fs: AbstractFileSystem):
     ]
 
 
+def test_money_prepare_csv_empty_cells(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,amount,currency\nDuona,1.99,EUR\nKava,,USD\nArbata,5,")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare                 | access
+    example                  |          |      |                       |                         |
+      | res                  | dask/csv |      | memory://products.csv |                         |
+      |   |   | Product      |          | name |                       |                         |
+      |   |   |   | name     | string   |      | name                  |                         | open
+      |   |   |   | amount   | number   |      | amount                |                         | private
+      |   |   |   | currency | string   |      | currency              |                         | private
+      |   |   |   | price    | money    |      |                       | money(amount, currency) | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        ("Kava", None),
+        ("Arbata", "5"),
+    ]
+
+
+def test_money_csv(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,price\nDuona,1.99\nKava,\nArbata,5")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | access
+    example                  |          |      |                       |
+      | res                  | dask/csv |      | memory://products.csv |
+      |   |   | Product      |          | name |                       |
+      |   |   |   | name     | string   |      | name                  | open
+      |   |   |   | price    | money    | EUR  | price                 | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        ("Kava", None),
+        ("Arbata", "5 EUR"),
+    ]
+
+
+def test_money_csv_precision(rc: RawConfig, fs: AbstractFileSystem):
+    # More digits than float can hold
+    fs.pipe("products.csv", b"name,price\nDuona,9007199254740993.01\nKava,0.10")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | access
+    example                  |          |      |                       |
+      | res                  | dask/csv |      | memory://products.csv |
+      |   |   | Product      |          | name |                       |
+      |   |   |   | name     | string   |      | name                  | open
+      |   |   |   | price    | money    | EUR  | price                 | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall", "search"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "9007199254740993.01 EUR"),
+        ("Kava", "0.10 EUR"),
+    ]
+
+    resp = app.get("/example/Product?price=0.1")
+    assert listdata(resp, "name") == ["Kava"]
+
+
+def test_money_prepare_csv_given_currency(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,amount\nDuona,1.99\nKava,5")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare                 | access
+    example                  |          |      |                       |                         |
+      | res                  | dask/csv |      | memory://products.csv |                         |
+      |   |   | Product      |          | name |                       |                         |
+      |   |   |   | name     | string   |      | name                  |                         | open
+      |   |   |   | amount   | number   |      | amount                |                         | private
+      |   |   |   | currency | string   |      |                       | "EUR"                   | private
+      |   |   |   | price    | money    |      |                       | money(amount, currency) | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        ("Kava", "5 EUR"),
+    ]
+
+
 def test_money_prepare_sql(rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
     dataset = "example/money"
     create_tabular_manifest(
@@ -267,6 +425,32 @@ def test_money_prepare_sql(rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
     ]
 
 
+def test_money_prepare_sql_given_currency(rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    dataset = "example/money"
+    create_tabular_manifest(
+        rc,
+        tmp_path / "manifest.csv",
+        f"""
+    d | r | b | m | property | type    | ref | source  | prepare                 | access
+    {dataset}                |         |     |         |                         |
+      | resource             | sql     | sql |         |                         |
+      |   |   | Product      |         | id  | product |                         |
+      |   |   |   | id       | integer |     | id      |                         | open
+      |   |   |   | amount   | number  |     | amount  |                         | private
+      |   |   |   | currency | string  |     |         | "EUR"                   | private
+      |   |   |   | price    | money   |     |         | money(amount, currency) | open
+    """,
+    )
+    sqlite.init({"product": [sa.Column("id", sa.Integer), sa.Column("amount", sa.Numeric(10, 2))]})
+    sqlite.write("product", [{"id": 1, "amount": Decimal("1.99")}])
+
+    app = create_client(rc, tmp_path, sqlite)
+    app.authmodel(dataset, ["getall"])
+
+    resp = app.get(f"/{dataset}/Product")
+    assert listdata(resp, "id", "price") == [(1, "1.99 EUR")]
+
+
 @pytest.mark.manifests("internal_sql", "csv")
 def test_money_prepare_postgresql(
     manifest_type: str,
@@ -278,13 +462,13 @@ def test_money_prepare_postgresql(
     context = bootstrap_manifest(
         rc,
         """
-    d | r | b | m | property          | type   | ref | prepare
-    backends/postgres/dtypes/money    |        |     |
-      |   |   | Order                 |        |     |
-      |   |   |   | name              | string |     |
-      |   |   |   | amount            | number |     |
-      |   |   |   | currency          | string |     |
-      |   |   |   | price             | money  |     | money(amount, currency)
+    d | r | b | m | property          | type   | ref | prepare                 | access
+    backends/postgres/dtypes/money    |        |     |                         |
+      |   |   | Order                 |        |     |                         |
+      |   |   |   | name              | string |     |                         | open
+      |   |   |   | amount            | number |     |                         | private
+      |   |   |   | currency          | string |     |                         | private
+      |   |   |   | price             | money  |     | money(amount, currency) | open
     """,
         backend=postgresql,
         tmp_path=tmp_path,
@@ -301,6 +485,14 @@ def test_money_prepare_postgresql(
         assert resp.status_code == 201, resp.json()
 
     resp = app.get(f"/{model}?sort(name)")
+    assert listdata(resp, "name", "price", sort=False) == [
+        ("Duona", "1.99 EUR"),
+        ("Kava", "5 USD"),
+    ]
+
+    # `amount` and `currency` are private, but `price` can still be selected
+    resp = app.get(f"/{model}?select(name, price)&sort(name)")
+    assert resp.status_code == 200, resp.json()
     assert listdata(resp, "name", "price", sort=False) == [
         ("Duona", "1.99 EUR"),
         ("Kava", "5 USD"),
