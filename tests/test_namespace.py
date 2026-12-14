@@ -5,6 +5,7 @@ import pytest
 
 from spinta import commands
 from spinta.core.config import RawConfig
+from spinta.core.enums import Access, Mode
 from spinta.testing.client import TestClient, create_test_client
 from spinta.testing.data import listdata, pushdata
 from spinta.testing.manifest import bootstrap_manifest, load_manifest_and_context
@@ -178,6 +179,58 @@ def test_ns_titles_bare_models(
         ("datasets/gov/vpt/new/City", "Cities", "All cities."),
         ("datasets/gov/vpt/new/Country", "Countries", "All countries."),
     ]
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+@pytest.mark.parametrize("access", list(Access), ids=lambda access: access.name)
+@pytest.mark.parametrize("mode", [Mode.internal, Mode.external], ids=lambda mode: mode.name)
+def test_namespace_reads_with_internal_model(manifest_type, tmp_path, rc, monkeypatch, request, access, mode):
+    source = tmp_path / "cities.xml"
+    source.write_text("<cities><city><name>Vilnius</name></city></cities>", encoding="utf-8")
+    context = bootstrap_manifest(
+        rc,
+        f"""
+    d | r | b | m | property | type     | ref  | source       | access
+    datasets                 | ns       |      |              | open
+    datasets/example         |          |      |              | open
+      | xml                  | dask/xml |      | {source}     |
+      |   |   | City         |          | name | /cities/city | open
+      |   |   |   | name     | string   |      | name         | open
+    """,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        mode=mode,
+    )
+    monkeypatch.setattr(context.get("config"), "access", access)
+    app = create_test_client(context)
+    manifest = context.get("store").manifest
+    metadata = commands.get_model(context, manifest, "_model_info")
+    city_model = "datasets/example/City"
+    assert commands.get_model(context, manifest, city_model).mode is mode
+    if mode is Mode.internal:
+        request.addfinalizer(lambda: context.wipe("_model_info"))
+        commands.record_model_update_attempt(context, metadata.backend, metadata, city_model)
+        app.authmodel(city_model, ["create"])
+        pushdata(app, city_model, {"name": "Vilnius"})
+    app.authorize(["uapi:/:getall"], strict_set=True)
+
+    for path, expected in {
+        "/:ns": ["datasets/:ns"],
+        "/:ns/:all": ["datasets/:ns", "datasets/example/:ns", "datasets/example/City"],
+        "/datasets/example/:ns": ["datasets/example/City"],
+    }.items():
+        response = app.get(path)
+        assert response.status_code == 200
+        assert listdata(response, "name") == expected
+
+    assert app.get("/_model_info").status_code == 404
+
+    response = app.get("/:all" if mode is Mode.internal else f"/{city_model}")
+    assert response.status_code == 200, response.text
+    rows = response.json()["_data"]
+    assert "_model_info" not in {row["_type"] for row in rows}
+    assert [row["name"] for row in rows if row["_type"] == city_model] == ["Vilnius"]
 
 
 @pytest.mark.manifests("internal_sql", "csv")

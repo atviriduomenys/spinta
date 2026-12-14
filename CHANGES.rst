@@ -11,6 +11,17 @@ New features:
   publishers can record an attempt with ``POST``. After a completed push,
   ``spinta push`` reports each model with no remaining errors. ``GET`` supports
   models, datasets, and namespaces (`#2113`_).
+- Models can set ``internal_only: true`` to deny direct API access to the
+  model and its properties, even for clients with matching scopes. The
+  ``_model_info`` model uses this flag to protect update timestamps from
+  direct access (`#2113`_).
+
+Improvements:
+
+- The PostgreSQL query builder uses SQL ``ANY`` with a single array parameter
+  for eligible ``any()`` comparisons on string and integer fields. Bulk
+  ``:info`` reads use this path to fetch timestamps for the requested models
+  (`#2113`_).
 
 Bug fixes:
 
