@@ -1,8 +1,10 @@
 import textwrap
 import uuid
 
+import pytest
 import sqlalchemy as sa
 import sqlparse
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql import Select
 
 from spinta import commands, spyna
@@ -23,14 +25,14 @@ def _qry(qry: Select, indent: int = 4) -> str:
     return ln + textwrap.indent(sql, indent_) + ln + indent_
 
 
-def _build(
+def _build_statement(
     rc: RawConfig,
     manifest: str,
     model_name: str,
     *,
     query: str = "",
     page_mapping: dict = None,
-) -> str:
+) -> Select:
     context, manifest = load_manifest_and_context(rc, manifest)
     context.set("auth.token", AdminToken())
     backend = create_empty_backend(context, "postgresql", "default")
@@ -53,8 +55,11 @@ def _build(
     env = builder.init(backend, backend.get_table(model))
     expr = env.resolve(query)
     where = env.execute(expr)
-    qry = env.build(where)
-    return _qry(qry)
+    return env.build(where)
+
+
+def _build(*args, **kwargs) -> str:
+    return _qry(_build_statement(*args, **kwargs))
 
 
 def test_select_id(rc: RawConfig):
@@ -76,6 +81,61 @@ def test_select_id(rc: RawConfig):
     FROM example."City"
     """
     )
+
+
+@pytest.mark.parametrize(
+    "query, condition, params",
+    [
+        (
+            'any("eq",name,"Vilnius","Kaunas")',
+            'example."City".name = ANY (%(param_1)s::TEXT[])',
+            {"param_1": ["Vilnius", "Kaunas"]},
+        ),
+        ("any(eq,population,10,42)", 'example."City".population = ANY (%(param_1)s::INTEGER[])', {"param_1": [10, 42]}),
+        (
+            "any(eq,population,10,2147483648)",
+            'example."City".population = %(population_1)s OR example."City".population = %(population_2)s',
+            {"population_1": 10, "population_2": 2147483648},
+        ),
+        ('any("eq",name,"Vilnius")', 'example."City".name = %(name_1)s', {"name_1": "Vilnius"}),
+        (
+            'any("eq",name,"Vilnius",null)',
+            'example."City".name = %(name_1)s OR example."City".name IS NULL',
+            {"name_1": "Vilnius"},
+        ),
+        (
+            'any("gt",population,10,42)',
+            'example."City".population > ANY (%(param_1)s::INTEGER[])',
+            {"param_1": [10, 42]},
+        ),
+        (
+            'any("contains",name,"Vil","Kau")',
+            """(example."City".name LIKE '%%' || %(name_1)s || '%%') """
+            """OR (example."City".name LIKE '%%' || %(name_2)s || '%%')""",
+            {"name_1": "Vil", "name_2": "Kau"},
+        ),
+    ],
+)
+def test_any(rc: RawConfig, query: str, condition: str, params: dict):
+    statement = _build_statement(
+        rc,
+        """
+    d | r | b | m | property   | type    | ref     | access
+    example                    |         |         |
+      |   |   | City           |         |         |
+      |   |   |   | name       | string  |         | open
+      |   |   |   | population | integer |         | open
+    """,
+        "example/City",
+        query=query,
+    )
+    compiled = statement.compile(dialect=postgresql.dialect())
+    assert str(compiled) == (
+        'SELECT example."City".name, example."City".population, example."City"._id, example."City"._revision \n'
+        'FROM example."City" \n'
+        f"WHERE {condition}"
+    )
+    assert compiled.params == params
 
 
 def test_filter_by_ref_id(rc: RawConfig):

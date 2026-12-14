@@ -674,6 +674,9 @@ class Model(MetaData):
     id_prop: Property
     revision_prop: Property
 
+    # Can set it so users cannot access these models no matter what
+    internal_only: bool = False
+
     schema = {
         "keymap": {"type": "string"},
         "backend": {"type": "string"},
@@ -709,6 +712,7 @@ class Model(MetaData):
         "eli": {"type": "string"},
         "count": {"type": "integer"},
         "origin": {"type": "string"},
+        "internal_only": {"type": "boolean", "default": False},
     }
 
     def __init__(self):

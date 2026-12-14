@@ -6,7 +6,7 @@ from typing import Any
 
 import geoalchemy2.functions
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.sql.elements import UnaryExpression
 
 from spinta import commands, exceptions
@@ -1111,12 +1111,31 @@ def recurse(env, op, recurse, value):
     return env.call("or", [env.call(op, arg, value) for arg in recurse.args])
 
 
+def _can_use_array(prop: Property, values: list) -> bool:
+    if prop.list is not None:
+        return False
+    # NULL needs IS NULL, and an INTEGER[] cast would reject larger literals
+    # that PostgreSQL can compare individually.
+    if type(prop.dtype) is String:
+        return all(type(value) is str for value in values)
+    if type(prop.dtype) is Integer:
+        return all(type(value) is int and -(2**31) <= value < 2**31 for value in values)
+    return False
+
+
 @ufunc.resolver(PgQueryBuilder, Expr, name="any")
-def any_(env, expr):
+def any_(env: PgQueryBuilder, expr: Expr):
     args, kwargs = expr.resolve(env)
     op, field, *args = args
     if isinstance(op, Bind):
         op = op.name
+
+    # Optimized ANY call for postgresql, which uses ANY(ARRAY(...))
+    if isinstance(field, Bind) and len(args) > 1 and op in COMPARE_EQUATIONS:
+        prop = env.resolve_property(field)
+        if _can_use_array(prop, args):
+            column = env.backend.get_column(env.table, prop)
+            return _sa_compare(env, prop, op, column, sa.any_(sa.literal(args, type_=ARRAY(column.type))))
     return env.call("or", [env.call(op, field, arg) for arg in args])
 
 

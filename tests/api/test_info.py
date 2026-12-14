@@ -4,7 +4,9 @@ import pytest
 import sqlalchemy as sa
 
 from spinta import commands
-from spinta.core.enums import Access
+from spinta.auth import authorized
+from spinta.core.enums import Access, Action
+from spinta.exceptions import ModelNotFound
 from spinta.testing.client import create_test_client
 from spinta.testing.data import send
 from spinta.testing.manifest import bootstrap_manifest
@@ -28,6 +30,7 @@ def info_write_app(rc, postgresql, tmp_path, request):
         manifest_type="csv",
         request=request,
     )
+    request.addfinalizer(lambda: context.wipe("_model_info"))
     return create_test_client(context)
 
 
@@ -169,6 +172,7 @@ def info_read_app(rc, postgresql, tmp_path, request):
         manifest_type="csv",
         request=request,
     )
+    request.addfinalizer(lambda: context.wipe("_model_info"))
     return create_test_client(context)
 
 
@@ -246,10 +250,31 @@ def test_info_reads_follow_model_visibility(info_read_app):
         assert restricted not in by_model
 
 
-def test_info_rejects_metadata_model(info_read_app):
+def test_internal_only_denies_model_and_property_access(info_read_app, monkeypatch):
+    context = info_read_app.context
+    model = commands.get_model(context, context.get("store").manifest, "api/info/read/Target")
+    assert model.internal_only is False
+    monkeypatch.setattr(model, "internal_only", True)
+
+    for node in (model, model.properties["name"]):
+        assert not authorized(context, node, Action.GETALL)
+        with pytest.raises(ModelNotFound):
+            authorized(context, node, Action.INSERT, throw=True)
+
+
+@pytest.mark.parametrize("access", [Access.open, Access.private], ids=["open", "private"])
+def test_info_rejects_direct_metadata_access(info_read_app, monkeypatch, access):
     app = info_read_app
-    app.authorize(["uapi:/:getall"], strict_set=True)
+    monkeypatch.setattr(app.context.get("config"), "access", access)
+    app.authorize(["uapi:/:getall", "uapi:/:create"], strict_set=True)
+
+    assert app.get("/_model_info").status_code == 404
+    assert app.head("/_model_info").status_code == 404
     assert app.get("/_model_info/:info").status_code == 404
+    assert app.post("/_model_info/:info/last_updated").status_code == 404
+    assert app.post("/_model_info", json={"model": "api/info/read/Target"}).status_code == 404
+    batch = {"_data": [{"_type": "_model_info", "_op": "insert", "model": "api/info/read/Target"}]}
+    assert app.post("/", json=batch).status_code == 404
 
 
 def test_root_info_uses_configured_namespace(info_read_app, monkeypatch):
@@ -327,6 +352,7 @@ def test_get_namespace_info_uses_request_manifest(rc, postgresql, tmp_path, requ
         full_load=False,
         request=request,
     )
+    request.addfinalizer(lambda: context.wipe("_model_info"))
     app = create_test_client(context, scope=["uapi:/:getall"])
     direct = "api/partial/primary/Direct"
     child = "api/partial/primary/nested/Child"

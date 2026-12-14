@@ -1,5 +1,6 @@
 type: model
 name: _model_info
+internal_only: true
 id: 2aac6abb-4124-49ea-82fd-e990db2c4fb2
 version: 855e4df9-5076-48ab-9a3d-0ebb7ae33b80
 unique:
@@ -19,6 +20,7 @@ changes:
     value:
       type: model
       name: _model_info
+      internal_only: true
       unique:
         - [ model ]
       properties:

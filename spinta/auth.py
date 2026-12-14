@@ -992,8 +992,8 @@ def authorized(
 ):
     config: Config = context.get("config")
 
-    # Disable access to nodes that have lower access level than config.access
-    if config.access > node.access:
+    model = node.model if isinstance(node, Property) else node
+    if (isinstance(model, Model) and model.internal_only) or config.access > node.access:
         if throw:
             raise ModelNotFound(model=node.name)
         return False
