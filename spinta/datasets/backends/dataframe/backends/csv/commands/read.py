@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from decimal import Decimal, InvalidOperation
 
 import dask
 
@@ -10,6 +11,7 @@ from spinta.datasets.backends.dataframe.commands.read import dask_get_all, param
 from spinta.datasets.backends.dataframe.ufuncs.components import TabularResource
 from spinta.dimensions.param.components import ResolvedParams
 from spinta.dimensions.param.helpers import get_param_props, linked_param_values, resolve_url_query_params
+from spinta.types.datatype import Money
 from spinta.typing import ObjectData
 
 
@@ -38,6 +40,30 @@ def getall(
 
     builder = backend.query_builder_class(context)
     builder.update(model=model)
-    df = dask.dataframe.read_csv(list(bases), sep=resource_builder.seperator)
+    df = dask.dataframe.read_csv(
+        list(bases),
+        sep=resource_builder.seperator,
+        converters=_money_converters(model),
+    )
     params = linked_param_values(model, url_query)
     yield from dask_get_all(context, query, df, backend, model, builder, extra_properties, params=params)
+
+
+def _money_converters(model: Model) -> dict:
+    # Dask would parse amounts as float, money must stay Decimal
+    return {
+        prop.external.name: _to_decimal
+        for prop in model.properties.values()
+        if isinstance(prop.dtype, Money) and prop.external and prop.external.name
+    }
+
+
+def _to_decimal(value: str) -> Decimal | str | None:
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        # Left for Money.load() to report as an invalid value
+        return value

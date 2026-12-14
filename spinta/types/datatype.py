@@ -187,6 +187,10 @@ class Money(Number):
             return Decimal(amount)
         raise exceptions.InvalidValue(self, value=value)
 
+    def dump(self, value: Decimal) -> str:
+        # A string, because float() would round large amounts
+        return f"{value} {self.prop.unit}" if self.prop.unit else str(value)
+
 
 class Boolean(DataType):
     pass

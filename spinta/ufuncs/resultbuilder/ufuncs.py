@@ -1,6 +1,7 @@
 import binascii
 import datetime
 import json
+import math
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -8,11 +9,12 @@ import shapely
 from shapely.geometry.base import BaseGeometry
 
 from spinta.core.ufuncs import Expr, ufunc
-from spinta.exceptions import InvalidBase64String, NotImplementedFeature, UnableToCast
+from spinta.exceptions import InvalidBase64String, InvalidValue, NotImplementedFeature, UnableToCast
 from spinta.types.datatype import Binary, Boolean, DataType, Date, DateTime, Integer, Number, String, Time
 from spinta.types.geometry.components import Geometry
 from spinta.ufuncs.querybuilder.components import Selected
 from spinta.ufuncs.resultbuilder.components import ResultBuilder
+from spinta.ufuncs.resultbuilder.helpers import get_row_value
 from spinta.utils.config import asbool
 
 
@@ -28,15 +30,35 @@ def point(env: ResultBuilder, x: Selected, y: Selected) -> str:
     return f"POINT ({x} {y})"
 
 
+def _money_operand(env: ResultBuilder, sel: Selected) -> Any:
+    # Resolves prepared values (`prepare: "EUR"`) and enums, not only columns
+    value = get_row_value(env.context, env, env.data, sel)
+    # Dask returns empty CSV cells as NaN
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value
+
+
 @ufunc.resolver(ResultBuilder, Selected, Selected)
 def money(env: ResultBuilder, amount: Selected, currency: Selected) -> str | None:
-    amount = env.data[amount.item]
-    currency = env.data[currency.item]
+    amount = _money_operand(env, amount)
+    currency = _money_operand(env, currency)
     if amount is None:
         return None
+    amount = _money_amount(env, amount)
+    return f"{amount} {currency}" if currency else str(amount)
+
+
+def _money_amount(env: ResultBuilder, amount: Any) -> Decimal:
+    if isinstance(amount, Decimal):
+        return amount
+    # A `number` amount is a float, str() keeps the digits it was given with
     if isinstance(amount, float) and amount.is_integer():
         amount = int(amount)
-    return f"{amount} {currency}" if currency else str(amount)
+    try:
+        return Decimal(str(amount))
+    except InvalidOperation:
+        raise InvalidValue(env.prop.dtype, value=amount)
 
 
 @ufunc.resolver(ResultBuilder, Expr)
