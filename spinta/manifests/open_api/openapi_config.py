@@ -1,4 +1,5 @@
 from spinta.core.enums import Action
+from spinta.types.datatype import MONEY_PATTERN
 
 #: Property types Spinta serves under `/{model}/{id}/{property}`. Anything else
 #: raises `UnavailableSubresource`, see `spinta.commands.read.getone`.
@@ -34,7 +35,7 @@ PROPERTY_EXAMPLE = {
     "image": {"_id": "example.png", "_content_type": "image/png"},
     "object": {},
     "geometry": "POINT (6088198 505579)",
-    "money": 99.99,
+    "money": "99.99 EUR",
     "url": "https://example.com/",
     "uri": "https://example.com/",
 }
@@ -126,7 +127,8 @@ PROPERTY_MAPPING = {
     "file": {"$ref": "#/components/schemas/file"},
     "image": {"$ref": "#/components/schemas/image"},
     "geometry": {"type": "string", "description": "Geometry data in WKT format"},
-    "money": {"type": "number"},
+    # A string, so the amount keeps its exact decimal value, see `Money.dump`
+    "money": {"type": "string", "pattern": MONEY_PATTERN},
     "object": {"type": "object"},
     "url": {"type": "string", "format": "uri"},
     "uri": {"type": "string", "format": "uri"},
@@ -1134,8 +1136,10 @@ COMMON_SCHEMAS = {
         },
     },
     "money": {
-        "type": "number",
-        "description": "The amount of a certain currency. Currency code is provided in `property.ref` in accordance to [ISO 4217](https://en.wikipedia.org/wiki/ISO_4217).",
+        "type": "string",
+        "pattern": MONEY_PATTERN,
+        "description": "An exact decimal amount followed by a currency code in accordance to [ISO 4217](https://en.wikipedia.org/wiki/ISO_4217), for example `123.45 EUR`.",
+        "example": "123.45 EUR",
     },
     "file": {
         "type": "object",

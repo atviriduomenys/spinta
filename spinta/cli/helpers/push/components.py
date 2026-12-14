@@ -1,8 +1,10 @@
+from decimal import Decimal
 from typing import Any, NamedTuple, TypedDict
 
 import sqlalchemy as sa
 
-from spinta.components import Model
+from spinta.components import Model, Property
+from spinta.types.datatype import Money, Object
 
 
 class State(NamedTuple):
@@ -38,13 +40,26 @@ class PushRow:
         send: bool = True,
     ):
         self.model = model
-        self.data = data
+        self.data = data if model is None else _dump_money(model.properties, data)
         self.checksum = checksum
         self.saved = saved
         self.error = error
         self.op = op
         self.push = push
         self.send = send
+
+
+def _dump_money(properties: dict[str, Property], data: dict[str, Any]) -> dict[str, Any]:
+    # Checksum, payload and state go through fix_data_for_json(), which makes Decimal a float
+    result = {}
+    for key, value in data.items():
+        prop = properties.get(key)
+        if prop is not None and isinstance(prop.dtype, Money) and isinstance(value, Decimal):
+            value = prop.dtype.dump(value)
+        elif prop is not None and isinstance(prop.dtype, Object) and isinstance(value, dict):
+            value = _dump_money(prop.dtype.properties, value)
+        result[key] = value
+    return result
 
 
 class ErrorContext(TypedDict):

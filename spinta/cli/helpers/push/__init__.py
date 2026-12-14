@@ -7,7 +7,7 @@ import dateutil.parser
 from multipledispatch import dispatch
 
 from spinta.components import Context, Model, Property
-from spinta.types.datatype import DataType, Date, DateTime, Time
+from spinta.types.datatype import DataType, Date, DateTime, Money, Time
 from spinta.utils.json import fix_data_for_json
 
 
@@ -32,6 +32,11 @@ def prepare_data_for_push_state(context: Context, dtype: DataType, data: object)
 @dispatch(Context, DataType, Decimal)
 def prepare_data_for_push_state(context: Context, dtype: DataType, data: Decimal):
     return float(data)
+
+
+@dispatch(Context, Money, Decimal)
+def prepare_data_for_push_state(context: Context, dtype: Money, data: Decimal):
+    return dtype.dump(data)
 
 
 @dispatch(Context, DataType, (dict, list))
