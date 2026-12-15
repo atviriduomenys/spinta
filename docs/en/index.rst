@@ -56,6 +56,34 @@ You can open data following these simple steps:
    For this command to work, you need to add client credentials to
    `~/.config/spinta/credentials.cfg` file.
 
+   If you publish through your own script or application, send a
+   `POST /<model-path>/:info/last_updated` request after completing a model
+   update without errors. Send one request for each such model, including models
+   with no changed records. This lets the data catalog track update attempts
+   even when the model's changelog has no new entries.
+
+   If you use `spinta push`, it sends these requests automatically at the end of
+   a completed push. If a request fails, Spinta logs a warning for that model
+   and continues reporting the remaining models.
+
+   Use a bearer token with write permission for the target model. Send an empty
+   request body to the model's full API path, for example::
+
+      curl --request POST \
+        --header "Authorization: Bearer ${ACCESS_TOKEN}" \
+        "https://data.example.com/datasets/gov/example/Country/:info/last_updated"
+
+   A successful request returns `200 OK` with an empty response body. Spinta
+   records the current UTC time for the model. The request updates only the
+   model's metadata. Continue to send changed records through the usual write
+   API. To read the recorded timestamp, send a `GET` request to the same URL
+   and check `last_updated_at` in the JSON response. Open models need no
+   `getall` scope. For restricted models, the client needs permission to list
+   the model's records. An unreadable model returns `404 Not Found` and is
+   omitted from dataset and namespace responses. The timestamp
+   uses the same UTC timestamp format as the changelog's `_created` field,
+   for example `2026-11-30T12:00:00`.
+
 Opening and publishing your data has never been so simple!
 
 

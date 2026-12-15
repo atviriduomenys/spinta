@@ -37,6 +37,7 @@ from spinta.backends.postgresql.helpers.name import (
     name_changed,
 )
 from spinta.components import Context, Model
+from spinta.core.constants import SYSTEM_MODEL_NAMES
 from spinta.utils.schema import NA, NotAvailable
 
 
@@ -174,6 +175,8 @@ def migrate(
         migration_ctx=migration_ctx,
         table_identifier=target_table_identifier,
     )
+    if old.base_name != new.name:
+        _schedule_model_info_update(backend, migration_ctx, old.base_name, new.name)
 
 
 @commands.migrate.register(Context, PostgreSQL, PostgresqlMigrationContext, NotAvailable, Model)
@@ -243,6 +246,19 @@ def migrate(
                 )
             )
         drop_all_indexes_and_constraints(inspector, table_identifier, removed_table_identifier, handler)
+
+    _schedule_model_info_update(backend, migration_ctx, old.base_name, None)
+
+
+def _schedule_model_info_update(
+    backend: PostgreSQL, migration_ctx: PostgresqlMigrationContext, old_name: str, new_name: str | None
+) -> None:
+    if old_name in SYSTEM_MODEL_NAMES:
+        return
+
+    table = backend.tables.get("_model_info")
+    if table is not None and migration_ctx.inspector.has_table(table.name, schema=table.schema):
+        migration_ctx.handler.add_action(ma.UpdateModelInfoMigrationAction(table, old_name, new_name))
 
 
 def _handle_model_unique_constraints(

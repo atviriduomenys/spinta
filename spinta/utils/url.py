@@ -46,6 +46,10 @@ RULES = {
     "custom-scope": {
         "maxargs": 1,
     },
+    "info": {
+        "minargs": 0,
+        "maxargs": 1,
+    },
 }
 
 

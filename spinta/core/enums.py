@@ -114,6 +114,7 @@ class Action(enum.Enum):
     CHECK = "check"
     INSPECT = "inspect"
     SCHEMA = "schema"
+    INFO = "info"
 
     @classmethod
     def has_value(cls, value):

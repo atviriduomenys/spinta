@@ -105,6 +105,20 @@ class SetTableCommentMigrationAction(MigrationAction):
         )
 
 
+class UpdateModelInfoMigrationAction(MigrationAction):
+    def __init__(self, table: sa.Table, old_name: str, new_name: str | None) -> None:
+        self.table = table
+        self.old_name = old_name
+        self.new_name = new_name
+
+    def execute(self, op: "Operations") -> None:
+        if self.new_name is None:
+            statement = self.table.delete()
+        else:
+            statement = self.table.update().values(model=op.inline_literal(self.new_name))
+        op.execute(statement.where(self.table.c.model == op.inline_literal(self.old_name)))
+
+
 class AddColumnMigrationAction(MigrationAction):
     def __init__(self, table_identifier: TableIdentifier, column: sa.Column) -> None:
         self.table_identifier = table_identifier

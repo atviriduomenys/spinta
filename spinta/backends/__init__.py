@@ -2032,3 +2032,8 @@ def get_error_context(message: str, *, prefix="this") -> dict[str, str]:
 @commands.redirect.register(Context, Backend, Model, str)
 def redirect(context: Context, backend: Backend, model: Model, data: str):
     return None
+
+
+@commands.record_model_update_attempt.register(Context, (Backend, type(None)), Model, str)
+def record_model_update_attempt(context: Context, backend: Backend | None, model_info: Model, model_name: str) -> None:
+    raise exceptions.ModelUpdateAttemptNotSupported(backend)

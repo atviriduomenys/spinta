@@ -7,6 +7,7 @@ import sqlalchemy as sa
 
 from spinta import commands
 from spinta.core.config import RawConfig
+from spinta.core.constants import SYSTEM_MODEL_NAMES
 from spinta.manifests.internal_sql.helpers import get_table_structure, write_internal_sql_manifest
 from spinta.testing.datasets import Sqlite
 from spinta.testing.manifest import load_manifest, load_manifest_and_context
@@ -1829,17 +1830,13 @@ def test_internal_partial_load(rc, tmp_path):
 
         models = manifest.get_objects()["model"]
 
-        assert set(models.keys()) == {"_ns", "_schema", "_schema/Version", "_txn"}
+        assert set(models) == SYSTEM_MODEL_NAMES
 
         commands.get_model(context, manifest, "datasets/gov/example/Test")
-        assert set(models.keys()) == {"_ns", "_schema", "_schema/Version", "_txn", "datasets/gov/example/Test"}
+        assert set(models) == SYSTEM_MODEL_NAMES | {"datasets/gov/example/Test"}
 
         commands.get_model(context, manifest, "datasets/gov/example/Yaml")
-        assert set(models.keys()) == {
-            "_ns",
-            "_schema",
-            "_schema/Version",
-            "_txn",
+        assert set(models) == SYSTEM_MODEL_NAMES | {
             "datasets/gov/example/Test",
             "datasets/gov/example/Yaml",
         }
@@ -1852,14 +1849,10 @@ def test_internal_partial_load(rc, tmp_path):
 
         models = manifest.get_objects()["model"]
 
-        assert set(models.keys()) == {"_ns", "_schema", "_schema/Version", "_txn"}
+        assert set(models) == SYSTEM_MODEL_NAMES
 
         commands.get_model(context, manifest, "datasets/gov/example/New")
-        assert set(models.keys()) == {
-            "_ns",
-            "_schema",
-            "_schema/Version",
-            "_txn",
+        assert set(models) == SYSTEM_MODEL_NAMES | {
             "datasets/gov/example/Test",
             "datasets/gov/example/New",
         }
@@ -1872,14 +1865,10 @@ def test_internal_partial_load(rc, tmp_path):
 
         models = manifest.get_objects()["model"]
 
-        assert set(models.keys()) == {"_ns", "_schema", "_schema/Version", "_txn"}
+        assert set(models) == SYSTEM_MODEL_NAMES
 
         commands.get_model(context, manifest, "datasets/gov/example/One")
-        assert set(models.keys()) == {
-            "_ns",
-            "_schema",
-            "_schema/Version",
-            "_txn",
+        assert set(models) == SYSTEM_MODEL_NAMES | {
             "datasets/gov/example/Test",
             "datasets/gov/example/New",
             "datasets/gov/example/One",
@@ -1893,14 +1882,10 @@ def test_internal_partial_load(rc, tmp_path):
 
         models = manifest.get_objects()["model"]
 
-        assert set(models.keys()) == {"_ns", "_schema", "_schema/Version", "_txn"}
+        assert set(models) == SYSTEM_MODEL_NAMES
 
         commands.get_model(context, manifest, "datasets/gov/example/Two")
-        assert set(models.keys()) == {
-            "_ns",
-            "_schema",
-            "_schema/Version",
-            "_txn",
+        assert set(models) == SYSTEM_MODEL_NAMES | {
             "datasets/gov/example/Two",
             "datasets/gov/example/Test",
         }

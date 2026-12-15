@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from spinta import exceptions
 from spinta.components import Base, Config, Context, Model, Property
+from spinta.core.constants import SYSTEM_MODEL_NAMES
 from spinta.core.enums import Access, Level, load_level
 from spinta.dimensions.comments.components import Comment, CommentGiven
 from spinta.dimensions.scope.components import Scope
@@ -167,14 +168,10 @@ def replace_undeclared_base_with_comment(
 
 def check_model_name(context: Context, model: Model):
     config: Config = context.get("config")
-    if config.check_names:
-        if "/" in model.name:
-            name = model.name.rsplit("/", 1)[1]
-        else:
-            name = model.name
-        if name not in ["_ns", "_txn", "_schema", "_schema/Version"]:
-            if not is_valid_model_name(name):
-                raise InvalidName(model, name=name, type="model")
+    if config.check_names and model.name not in SYSTEM_MODEL_NAMES:
+        name = model.name.rsplit("/", 1)[-1]
+        if not is_valid_model_name(name):
+            raise InvalidName(model, name=name, type="model")
 
 
 def check_property_name(context: Context, prop: Property):

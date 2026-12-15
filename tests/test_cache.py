@@ -10,6 +10,15 @@ from spinta.testing.client import create_test_client
 from spinta.testing.manifest import prepare_manifest
 
 
+@pytest.mark.parametrize("path", ["/_ns", "/_txn", "/_schema", "/_schema/Version"])
+def test_system_model_reads_skip_changelog_cache_headers(app, path):
+    app.authorize(["uapi:/:getall"])
+    response = app.get(path)
+
+    assert response.status_code == 200
+    assert {"etag", "last-modified", "cache-control"}.isdisjoint(response.headers)
+
+
 def test_cache_control_postgres_get_one(context, app):
     model = "backends/postgres/Report"
     app.authmodel(model, ["insert", "getone", "changes"])

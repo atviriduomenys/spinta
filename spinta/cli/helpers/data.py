@@ -76,6 +76,8 @@ def read_model_data(
     params: QueryParams = None,
     page: Page = None,
     query: Expr = None,
+    *,
+    error_counter: ErrorCounter | None = None,
 ) -> Iterable[dict[str, Any]]:
     if limit is not None:
         if query is None:
@@ -95,6 +97,8 @@ def read_model_data(
             stream = peek(stream)
         except Exception:
             log.exception(f"Error when reading data from model {model.name}")
+            if error_counter is not None:
+                error_counter.increase()
             return
 
     prop_filer, needs_filtering = filter_allowed_props_for_model(model)

@@ -5,7 +5,7 @@ import pytest
 import requests
 from _pytest.capture import CaptureFixture
 from requests import ConnectTimeout, HTTPError, JSONDecodeError, ReadTimeout, Timeout
-from responses import GET, RequestsMock
+from responses import GET, POST, RequestsMock
 
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.utils.response import (
@@ -130,6 +130,23 @@ def test_request_json_response(responses: RequestsMock):
     assert isinstance(result, RequestResult)
     assert result.status_code == 200
     assert result.data == {"test": {"data": 1}}
+
+
+def test_request_allows_empty_response_when_requested(responses: RequestsMock):
+    server = "https://www.example.com"
+    responses.add(POST, server, status=200)
+    client = requests.Session()
+
+    assert not request(client, server, "POST").ok
+    result = request(client, server, "POST", allow_empty_response=True)
+    assert result.ok
+    assert result.data is None
+
+    error_url = f"{server}/error"
+    responses.add(POST, error_url, status=403, json={"errors": [{"code": "InsufficientScopeError"}]})
+    result = request(client, error_url, "POST", allow_empty_response=True)
+    assert not result.ok
+    assert result.data == {"errors": [{"code": "InsufficientScopeError"}]}
 
 
 def test_request_non_json_response(responses: RequestsMock):

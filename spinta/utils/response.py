@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from io import TextIOWrapper
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pprintpp
 import requests
@@ -20,16 +20,21 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from spinta import commands, exceptions
+from spinta.api.info import info_api_get, info_api_post
 from spinta.api.inspect import inspect_api
 from spinta.api.schema import schema_api
 from spinta.backends.helpers import validate_and_return_begin, validate_and_return_transaction
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.message import cli_message
 from spinta.components import Context, Model, Node, Store, UrlParams
+from spinta.core.constants import SYSTEM_MODEL_NAMES
 from spinta.core.enums import Action
 from spinta.exceptions import BaseError, NoBackendConfigured, error_response
 from spinta.formats.components import Format
 from spinta.renderer import render
+
+if TYPE_CHECKING:
+    from spinta.manifests.components import Manifest
 
 T = TypeVar("T")
 
@@ -147,6 +152,101 @@ async def _check(context: Context, request: Request, params: UrlParams):
     )
 
 
+async def _handle_read(
+    context: Context,
+    params: UrlParams,
+    request: Request,
+    manifest: Manifest,
+):
+    context.attach("transaction", validate_and_return_transaction, context, manifest.backend)
+    context.bind("cache-control", cache_control_response_headers, context, params.model, params.pk)
+    if response := validate_cache_control_request(context, request):
+        return response
+
+    model = params.model
+    action = params.action
+    if params.changes:
+        _enforce_limit(context, params)
+        return await commands.changes(
+            context,
+            model,
+            request,
+            action=action,
+            params=params,
+        )
+
+    if params.pk:
+        if model.keymap:
+            context.attach(
+                f"keymap.{model.keymap.name}",
+                lambda: model.keymap.copy(),
+            )
+
+        return await commands.getone(
+            context,
+            request,
+            model,
+            action=action,
+            params=params,
+        )
+    if params.summary:
+        return await commands.summary(context, request, model, action=action, params=params)
+
+    _enforce_limit(context, params)
+    if isinstance(model, Model):
+        model = commands.get_model(context, manifest, model.name)
+    backend = model.backend
+
+    if backend is not None:
+        # Namespace nodes do not have backend.
+        context.attach(f"transaction.{backend.name}", validate_and_return_begin, context, backend)
+
+    if model.keymap:
+        context.attach(
+            f"keymap.{model.keymap.name}",
+            lambda: model.keymap.copy(),
+        )
+
+    return await commands.getall(context, model, request, action=action, params=params)
+
+
+async def _handle_push(
+    context: Context,
+    params: UrlParams,
+    request: Request,
+    manifest: Manifest,
+):
+    context.attach("transaction", validate_and_return_transaction, context, manifest.backend, write=True)
+    action = params.action
+    if params.prop and params.propref:
+        return await commands.push(
+            context,
+            request,
+            params.prop.dtype,
+            params.model.backend,
+            action=action,
+            params=params,
+        )
+    elif params.prop:
+        return await commands.push(
+            context,
+            request,
+            params.prop.dtype,
+            params.prop.dtype.backend,
+            action=action,
+            params=params,
+        )
+    else:
+        return await commands.push(
+            context,
+            request,
+            params.model,
+            params.model.backend,
+            action=action,
+            params=params,
+        )
+
+
 async def create_http_response(
     context: Context,
     params: UrlParams,
@@ -158,133 +258,43 @@ async def create_http_response(
     if manifest.backend is None:
         raise NoBackendConfigured(manifest)
 
-    if request.method == "DELETE" and params.action == Action.MOVE:
-        context.attach("transaction", validate_and_return_transaction, context, manifest.backend, write=True)
-        return await commands.move(
-            context, request, params.model, params.model.backend, action=params.action, params=params
-        )
-
-    if params.action == Action.CHECK:
+    method = request.method
+    action = params.action
+    if action == Action.CHECK:
         return await _check(context, request, params)
 
-    if request.method == "POST" and params.action == Action.INSPECT:
-        return await inspect_api(context, request, params)
+    if action == Action.INFO:
+        if method == "POST":
+            return await info_api_post(context, request, params, manifest)
+        if method in ("GET", "HEAD"):
+            return await info_api_get(context, request, params, manifest)
+        return Response(status_code=405, headers={"Allow": "GET, HEAD, POST"})
 
-    if request.method == "POST" and params.action == Action.SCHEMA:
-        return await schema_api(context, request, params)
+    if method == "POST":
+        if action == Action.INSPECT:
+            return await inspect_api(context, request, params)
+        if action == Action.SCHEMA:
+            return await schema_api(context, request, params)
 
-    if request.method in ("GET", "HEAD"):
-        context.attach("transaction", validate_and_return_transaction, context, manifest.backend)
-        context.bind("cache-control", cache_control_response_headers, context, params.model, params.pk)
-        if response := validate_cache_control_request(context, request):
-            return response
-        if params.changes:
-            _enforce_limit(context, params)
-            return await commands.changes(
-                context,
-                params.model,
-                request,
-                action=params.action,
-                params=params,
+    if method in ("GET", "HEAD"):
+        # Handle read response that is directly affected by stored model data (uses cache control)
+        return await _handle_read(context, params, request, manifest)
+
+    if method == "DELETE":
+        if action == Action.MOVE:
+            context.attach("transaction", validate_and_return_transaction, context, manifest.backend, write=True)
+            return await commands.move(
+                context, request, params.model, params.model.backend, action=action, params=params
             )
-
-        elif params.pk:
-            model = params.model
-            action = params.action
-
-            if model.keymap:
-                context.attach(
-                    f"keymap.{model.keymap.name}",
-                    lambda: model.keymap.copy(),
-                )
-
-            return await commands.getone(
-                context,
-                request,
-                model,
-                action=action,
-                params=params,
-            )
-        elif params.summary:
-            model = params.model
-            action = params.action
-            return await commands.summary(context, request, model, action=action, params=params)
-        else:
-            _enforce_limit(context, params)
-            action = params.action
-            model = params.model
-            if isinstance(model, Model):
-                model = commands.get_model(context, store.manifest, model.name)
-            backend = model.backend
-
-            if backend is not None:
-                # Namespace nodes do not have backend.
-                context.attach(f"transaction.{backend.name}", validate_and_return_begin, context, backend)
-
-            if model.keymap:
-                context.attach(
-                    f"keymap.{model.keymap.name}",
-                    lambda: model.keymap.copy(),
-                )
-
-            return await commands.getall(
-                context,
-                model,
-                request,
-                action=action,
-                params=params,
-            )
-
-    elif request.method == "DELETE" and params.action == Action.WIPE:
-        if params.pk:
-            raise NotImplementedError
-        else:
-            context.attach(
-                "transaction",
-                validate_and_return_transaction,
-                context,
-                manifest.backend,
-                write=True,
-            )
+        if action == Action.WIPE:
+            if params.pk:
+                raise NotImplementedError
+            context.attach("transaction", validate_and_return_transaction, context, manifest.backend, write=True)
             return await commands.wipe(
-                context,
-                request,
-                params.model,
-                params.model.backend,
-                action=params.action,
-                params=params,
+                context, request, params.model, params.model.backend, action=action, params=params
             )
 
-    else:
-        context.attach("transaction", validate_and_return_transaction, context, manifest.backend, write=True)
-        action = params.action
-        if params.prop and params.propref:
-            return await commands.push(
-                context,
-                request,
-                params.prop.dtype,
-                params.model.backend,
-                action=action,
-                params=params,
-            )
-        elif params.prop:
-            return await commands.push(
-                context,
-                request,
-                params.prop.dtype,
-                params.prop.dtype.backend,
-                action=action,
-                params=params,
-            )
-        else:
-            return await commands.push(
-                context,
-                request,
-                params.model,
-                params.model.backend,
-                action=action,
-                params=params,
-            )
+    return await _handle_push(context, params, request, manifest)
 
 
 def _enforce_limit(context: Context, params: UrlParams):
@@ -333,6 +343,7 @@ def request(
     stop_on_error: bool = False,
     ignore_statuses: list[int] | None = None,
     error_counter: ErrorCounter | None = None,
+    allow_empty_response: bool = False,
 ) -> RequestResult:
     if ignore_statuses is None:
         ignore_statuses = []
@@ -349,11 +360,12 @@ def request(
             exception=exc,
         )
     else:
-        try:
-            response_data = response.json()
-        except Exception as e:
-            response_data = None
-            exc = e
+        response_data = None
+        if not (allow_empty_response and not response.content):
+            try:
+                response_data = response.json()
+            except Exception as e:
+                exc = e
         result = RequestResult(
             status_code=response.status_code,
             data=response_data,
@@ -450,7 +462,7 @@ def get_request_with_retries(
 
 
 def _extract_latest_change(context: Context, model: Model, target_id: str = None) -> dict | None:
-    if not model.backend:
+    if model.name in SYSTEM_MODEL_NAMES or not model.backend:
         return None
 
     try:

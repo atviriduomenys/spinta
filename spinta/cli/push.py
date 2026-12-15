@@ -13,14 +13,16 @@ from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.manifest import convert_str_to_manifest_path
 from spinta.cli.helpers.message import cli_error
 from spinta.cli.helpers.push.components import State
+from spinta.cli.helpers.push.error import get_rows_with_errors_counts
 from spinta.cli.helpers.push.read import read_rows
 from spinta.cli.helpers.push.state import init_push_state
 from spinta.cli.helpers.push.sync import sync_push_state
 from spinta.cli.helpers.push.utils import extract_dependant_nodes, load_initial_page_data
 from spinta.cli.helpers.push.write import push as push_
+from spinta.cli.helpers.push.write import report_model_updates
 from spinta.cli.helpers.store import attach_backends, attach_keymaps, prepare_manifest
 from spinta.client import get_access_token, get_client_credentials
-from spinta.components import Config
+from spinta.components import Config, Model
 from spinta.core.context import configure_context
 from spinta.core.enums import Action, Mode
 from spinta.datasets.keymaps.sync import sync_keymap
@@ -134,6 +136,7 @@ def push(
     max_retries = config.sync_retry_count
     delay_range = config.sync_retry_delay_range
 
+    models_to_report: list[str] = []
     with context:
         auth_client = auth or config.default_auth_client
         auth_client = get_client_id_from_name(get_clients_path(config), auth_client)
@@ -189,6 +192,7 @@ def push(
 
         initial_page_data = load_initial_page_data(context, state.metadata, models, incremental, override_page)
 
+        completed_models: list[Model] = []
         rows = read_rows(
             context,
             client,
@@ -196,6 +200,7 @@ def push(
             models,
             state,
             limit,
+            completed_models=completed_models,
             timeout=(connect_timeout, read_timeout),
             stop_on_error=stop_on_error,
             retry_count=retry_count,
@@ -204,7 +209,7 @@ def push(
             initial_page_data=initial_page_data,
         )
 
-        push_(
+        finished = push_(
             context,
             client,
             creds.server,
@@ -220,5 +225,11 @@ def push(
             timeout=(connect_timeout, read_timeout),
         )
 
-        if error_counter.has_errors():
-            raise Exit(code=1)
+        if finished and not dry_run and completed_models and not error_counter.has_reached_max():
+            counts = get_rows_with_errors_counts(completed_models, context, state.metadata)
+            models_to_report = [model.model_type() for model in completed_models if not counts[model.name]]
+
+    report_model_updates(client, creds.server, models_to_report, timeout=(connect_timeout, read_timeout))
+
+    if error_counter.has_errors():
+        raise Exit(code=1)

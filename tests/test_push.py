@@ -18,8 +18,10 @@ from spinta import commands
 from spinta.backends.components import Backend
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.push.components import PushRow, State
+from spinta.cli.helpers.push.read import read_rows
 from spinta.cli.helpers.push.state import init_push_state, reset_pushed
 from spinta.cli.helpers.push.sync import _build_push_state_sync_url, _fetch_all_model_data
+from spinta.cli.helpers.push.utils import get_data_checksum
 from spinta.cli.helpers.push.write import (
     _map_sent_and_recv,
     _send_and_receive,
@@ -1126,6 +1128,71 @@ def test_push_state__delete(rc: RawConfig, responses: RequestsMock):
 
     query = sa.select([table.c.id, table.c.revision, table.c.error])
     assert list(conn.execute(query)) == []
+
+
+def test_push_keeps_unchanged_rows_when_source_recovers(rc: RawConfig, responses: RequestsMock, monkeypatch):
+    context, manifest = load_manifest_and_context(
+        rc,
+        """
+    m | property | type   | access
+    City         |        |
+      | name     | string | open
+    """,
+    )
+    model = commands.get_model(context, manifest, "City")
+    models = [model]
+    state = State(*init_push_state("sqlite://", models))
+    table = state.metadata.tables[model.name]
+    row_id = "4d741843-4e94-4890-81d9-5af7c5b5989a"
+    source_row = {"_type": model.name, "_id": row_id, "_page": [row_id], "name": "Vilnius"}
+    pushed = datetime.datetime.now()
+    with state.engine.begin() as conn:
+        conn.execute(
+            table.insert().values(
+                id=row_id,
+                checksum=get_data_checksum(source_row, model),
+                pushed=pushed,
+                error=False,
+                **{"page._id": row_id},
+            )
+        )
+
+    def get_source_rows(*args, **kwargs):
+        if source_unavailable:
+            raise OSError("Source unavailable")
+        yield source_row.copy()
+
+    monkeypatch.setattr(commands, "getall", get_source_rows)
+    with requests.Session() as client:
+        for source_unavailable in (True, False):
+            completed = []
+            with context, state.engine.begin() as conn:
+                context.set("push.state.conn", conn)
+                rows = read_rows(
+                    context,
+                    client,
+                    "https://example.com/",
+                    models,
+                    state,
+                    completed_models=completed,
+                    timeout=(5, 5),
+                    no_progress_bar=True,
+                )
+                push(
+                    context,
+                    client,
+                    "https://example.com/",
+                    models,
+                    rows,
+                    timeout=(5, 5),
+                    state=state,
+                    chunk_size=1024,
+                    stop_on_error=True,
+                )
+                assert conn.execute(sa.select(table.c.pushed)).scalar_one() == pushed
+
+            assert not responses.calls
+            assert completed == ([] if source_unavailable else models)
 
 
 def test_push_state__retry(rc: RawConfig, responses: RequestsMock):
