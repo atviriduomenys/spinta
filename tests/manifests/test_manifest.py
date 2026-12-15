@@ -911,6 +911,35 @@ def test_with_denormalized_data_declared_object_error(manifest_type, tmp_path, r
 
 
 @pytest.mark.manifests("internal_sql", "csv")
+def test_with_denormalized_data_declared_object_with_type_comment_error(manifest_type, tmp_path, rc):
+    # A type update comment that does not restore a reference does not mark the object as downgraded.
+    with pytest.raises(PartialIncorrectProperty) as e:
+        check(
+            tmp_path,
+            rc,
+            """
+        d | r | b | m | property                | type    | ref     | prepare               | level | access
+        example                                 |         |         |                       |       |
+                                                |         |         |                       |       |
+          |   |   | Country                     |         | code    |                       |       |
+          |   |   |   | code                    | string  |         |                       |       | open
+          |   |   |   | address                 | object  |         |                       |       | open
+                                                | comment | type    | update(type:"object") | 4     |
+          |   |   |   | address.street          | string  |         |                       |       | open
+                                                |         |         |                       |       |
+          |   |   | City                        |         | name    |                       |       |
+          |   |   |   | name                    | string  |         |                       |       | open
+          |   |   |   | country                 | ref     | Country |                       |       | open
+          |   |   |   | country.address.typo.id | string  |         |                       |       | open
+        """,
+            manifest_type,
+        )
+    assert e.value.context["property_name"] == "typo"
+    assert e.value.context["referenced_model"] == "example/Country"
+    assert e.value.context["model"] == "example/City"
+
+
+@pytest.mark.manifests("internal_sql", "csv")
 def test_with_denormalized_data_ref_error(manifest_type, tmp_path, rc):
     with pytest.raises(ParentNodeNotFound) as e:
         check(
