@@ -1,4 +1,3 @@
-from decimal import Decimal
 from types import AsyncGeneratorType
 from typing import Any
 
@@ -10,7 +9,7 @@ from spinta.backends.postgresql.components import PostgreSQL
 from spinta.backends.postgresql.sqlalchemy import utcnow
 from spinta.components import Context, DataItem, Model, Property
 from spinta.core.enums import Action
-from spinta.types.datatype import Money
+from spinta.types.datatype import dump_money
 from spinta.utils.json import fix_data_for_json
 
 
@@ -127,8 +126,5 @@ def _filter_data_by_action(data: DataItem) -> dict:
 
 
 def _dump_money(model: Model, key: str, value: Any) -> Any:
-    # fix_data_for_json() turns Decimal into float and rounds large amounts
     prop = model.flatprops.get(key) if model else None
-    if prop is not None and isinstance(prop.dtype, Money) and isinstance(value, Decimal):
-        return prop.dtype.dump(value)
-    return value
+    return value if prop is None else dump_money(prop.dtype, value)

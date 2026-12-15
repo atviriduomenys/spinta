@@ -10,6 +10,7 @@ from pytest import FixtureRequest
 from spinta import commands
 from spinta.backends.helpers import validate_and_return_transaction
 from spinta.backends.memory.components import Memory
+from spinta.cli.helpers.push.components import PushRow
 from spinta.commands.write import dataitem_from_payload
 from spinta.components import Store
 from spinta.core.config import RawConfig
@@ -22,6 +23,7 @@ from spinta.testing.datasets import Sqlite
 from spinta.testing.manifest import bootstrap_manifest, load_manifest, prepare_manifest
 from spinta.testing.tabular import create_tabular_manifest
 from spinta.types.datatype import Money
+from spinta.ufuncs.loadbuilder.helpers import is_page_key_type
 
 MANIFEST = """
 d | r | b | m | property | type  | ref
@@ -542,3 +544,107 @@ def test_money_dump(tmp_path: Path, rc: RawConfig, value: Decimal, expected: str
     assert dtype.dump(value) == expected
     # Dumped value loads back to the same amount
     assert dtype.load(expected) == value
+
+
+MANIFEST_NESTED = """
+d | r | b | m | property      | type   | ref
+backends/postgres/dtypes/money       |        |
+  |   |   | NestedOrder        |        |
+  |   |   |   | details        | object |
+  |   |   |   | details.price  | money  | EUR
+  |   |   |   | prices[]       | money  | EUR
+"""
+
+
+def test_money_dump_nested(tmp_path: Path, rc: RawConfig):
+    manifest = load_manifest(rc, MANIFEST_NESTED, tmp_path=tmp_path)
+    model = manifest.get_objects()["model"]["backends/postgres/dtypes/money/NestedOrder"]
+    amount = Decimal("9007199254740993.01")
+    row = PushRow(model, {"_id": "1", "details": {"price": amount}, "prices": [amount, None]})
+    assert row.data == {
+        "_id": "1",
+        "details": {"price": "9007199254740993.01 EUR"},
+        "prices": ["9007199254740993.01 EUR", None],
+    }
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_postgresql_changes_nested(
+    manifest_type: str,
+    tmp_path: Path,
+    rc: RawConfig,
+    postgresql: str,
+    request: FixtureRequest,
+):
+    context = bootstrap_manifest(
+        rc,
+        MANIFEST_NESTED,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/NestedOrder"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "changes"])
+
+    price = "9007199254740993.01 EUR"
+    resp = app.post(f"/{model}", json={"details": {"price": price}})
+    assert resp.status_code == 201, resp.json()
+
+    resp = app.get(f"/{model}/:changes")
+    assert [change["details"]["price"] for change in resp.json()["_data"]] == [price]
+
+
+def test_money_prepare_sql_cast(rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    dataset = "example/money"
+    create_tabular_manifest(
+        rc,
+        tmp_path / "manifest.csv",
+        f"""
+    d | r | b | m | property | type    | ref | source  | prepare | access
+    {dataset}                |         |     |         |         |
+      | resource             | sql     | sql |         |         |
+      |   |   | Product      |         | id  | product |         |
+      |   |   |   | id       | integer |     | id      |         | open
+      |   |   |   | price    | money   | EUR | price   | cast()  | open
+    """,
+    )
+    sqlite.init({"product": [sa.Column("id", sa.Integer), sa.Column("price", sa.Text)]})
+    sqlite.write("product", [{"id": 1, "price": "9007199254740993.01"}])
+
+    app = create_client(rc, tmp_path, sqlite)
+    app.authmodel(dataset, ["getall"])
+
+    resp = app.get(f"/{dataset}/Product")
+    assert listdata(resp, "id", "price") == [(1, "9007199254740993.01 EUR")]
+
+
+def test_money_csv_cast(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,price\nDuona,9007199254740993.01")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare | access
+    example                  |          |      |                       |         |
+      | res                  | dask/csv |      | memory://products.csv |         |
+      |   |   | Product      |          | name |                       |         |
+      |   |   |   | name     | string   |      | name                  |         | open
+      |   |   |   | price    | money    | EUR  | price                 | cast()  | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price") == [("Duona", "9007199254740993.01 EUR")]
+
+
+def test_money_is_not_a_page_key(tmp_path: Path, rc: RawConfig):
+    # No exact numeric cursor in push state, see `is_page_key_type`
+    manifest = load_manifest(rc, MANIFEST, tmp_path=tmp_path)
+    prop = manifest.get_objects()["model"]["datasets/gov/example/Product"].properties["price"]
+    assert not is_page_key_type(prop.dtype)
