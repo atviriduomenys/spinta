@@ -199,6 +199,17 @@ class Money(Number):
         return format_money(value, self.prop.unit)
 
 
+def dump_money(dtype: DataType, value: Any) -> Any:
+    # Money nested in objects and arrays too, fix_data_for_json() would make it a float
+    if isinstance(dtype, Money) and isinstance(value, Decimal):
+        return dtype.dump(value)
+    if isinstance(dtype, Object) and dtype.properties and isinstance(value, dict):
+        return {k: dump_money(dtype.properties[k].dtype, v) if k in dtype.properties else v for k, v in value.items()}
+    if isinstance(dtype, Array) and dtype.items and isinstance(value, list):
+        return [dump_money(dtype.items.dtype, v) for v in value]
+    return value
+
+
 class Boolean(DataType):
     pass
 
