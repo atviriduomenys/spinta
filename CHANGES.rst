@@ -40,8 +40,27 @@ Bug fixes:
 - ``spinta push`` skips detected deletions for models whose source read fails.
   A failed page fetch no longer marks unread rows for deletion on a later push.
 
+- An undeclared intermediate property of a nested path is also looked up among
+  the properties declared under the reference it is taken from, not only in the
+  model that reference points to. In ``facts[].subtype.fact_type.code``,
+  ``facts[].subtype`` is taken from ``Fact.subtype``, so ``fact_type`` is found
+  as ``Fact.subtype.fact_type`` even when ``Subtype`` has no such property.
+  Previously this raised ``PartialIncorrectProperty``, through ``ref`` and
+  ``backref`` alike (`#2033`_).
+
+- A data set description checked on its own no longer fails with
+  ``ModelNotFound`` when an undeclared intermediate property leads to a model
+  described in another file. The property is downgraded to ``object``, as a
+  declared ``ref`` to such a model already is (`#2033`_).
+
+- ``PartialTypeNotFound`` and ``PartialIncorrectProperty`` now name the model,
+  the full property path and what to change, instead of mentioning the internal
+  ``partial`` type. Both are reported as user errors (`#1295`_, `#2033`_).
+
 .. _#40: https://github.com/atviriduomenys/spinta/issues/40
 .. _#2113: https://github.com/atviriduomenys/spinta/issues/2113
+.. _#1295: https://github.com/atviriduomenys/spinta/issues/1295
+.. _#2033: https://github.com/atviriduomenys/spinta/issues/2033
 
 2.3.0 (2026-11-30)
 =====================
