@@ -203,7 +203,7 @@ def cast(env: ResultBuilder, dtype: Number, value: str) -> float:
         raise UnableToCast(dtype, value=value, type=dtype.name)
 
 
-@ufunc.resolver(ResultBuilder, Money, (str, Decimal, int, float))
+@ufunc.resolver(ResultBuilder, Money, (str, Decimal, int, float, type(None)))
 def cast(env: ResultBuilder, dtype: Money, value: Any) -> Decimal:
     # Not through Number cast, which goes through float
     try:

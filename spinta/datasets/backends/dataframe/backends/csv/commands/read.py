@@ -63,7 +63,8 @@ def _to_decimal(value: str) -> Decimal | str | None:
     if not value:
         return None
     try:
-        return Decimal(value)
+        amount = Decimal(value)
     except InvalidOperation:
-        # Left for Money.load() to report as an invalid value
-        return value
+        amount = None
+    # Invalid and non-finite left for Money.load() to report
+    return amount if amount is not None and amount.is_finite() else value
