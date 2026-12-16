@@ -51,13 +51,28 @@ def getall(
 
 
 def _csv_converters(model: Model) -> dict[str, Callable[[str], Any]]:
-    return {
+    converters = {
         prop.external.name: converter
         for prop in model.flatprops.values()
         if prop.external and prop.external.name
         for dtype, converter in CSV_CONVERTERS.items()
         if isinstance(prop.dtype, dtype)
     }
+    for name in _money_amount_props(model):
+        prop = model.flatprops.get(name)
+        if prop and prop.external and prop.external.name:
+            converters[prop.external.name] = _to_decimal
+    return converters
+
+
+def _money_amount_props(model: Model) -> Iterator[str]:
+    # A `number` amount of `money(amount, currency)` must not pass through float either
+    for prop in model.flatprops.values():
+        prepare = prop.external.prepare if prop.external else None
+        if isinstance(prop.dtype, Money) and isinstance(prepare, Expr) and prepare.name == "money" and prepare.args:
+            amount = prepare.args[0]
+            if isinstance(amount, Expr) and amount.name == "bind" and amount.args:
+                yield amount.args[0]
 
 
 def _to_decimal(value: str) -> Decimal | str | None:

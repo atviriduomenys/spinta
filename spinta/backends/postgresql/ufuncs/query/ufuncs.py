@@ -629,10 +629,17 @@ def compare(env, op, dtype, value):
     return _compare(env, op, dtype, value)
 
 
-@ufunc.resolver(PgQueryBuilder, Money, (int, float, str), names=COMPARE_EQUATIONS)
+@ufunc.resolver(PgQueryBuilder, Money, (int, float, str), names=[op for op in COMPARE_EQUATIONS if op != "ne"])
 def compare(env, op, dtype, value):
     # Compared as NUMERIC; a quoted value keeps more digits than float can
     return _compare(env, op, dtype, dtype.load(value))
+
+
+@ufunc.resolver(PgQueryBuilder, Money, (int, float, str))
+def ne(env, dtype, value):
+    # Not through _compare(), it would wrap list conditions twice
+    column = env.backend.get_column(env.table, dtype.prop)
+    return _ne_compare(env, dtype.prop, column, dtype.load(value))
 
 
 @ufunc.resolver(PgQueryBuilder, DateTime, str, names=COMPARE_EQUATIONS)
