@@ -42,12 +42,12 @@ from spinta.types.datatype import (
     Number,
     PrimaryKey,
     Ref,
-    parse_money,
 )
 from spinta.types.text.components import Text
 from spinta.ufuncs.components import ForeignProperty
 from spinta.ufuncs.querybuilder.helpers import process_literal_value
 from spinta.utils.data import take
+from spinta.utils.money import parse_money
 from spinta.utils.schema import NA
 
 

@@ -4,8 +4,9 @@ from spinta import commands
 from spinta.backends.constants import TableType
 from spinta.backends.postgresql.components import PostgreSQL
 from spinta.components import Action, Context, DataSubItem, Model, Property
-from spinta.types.datatype import Array, DataType, Object, dump_money
+from spinta.types.datatype import Array, DataType, Object
 from spinta.utils.data import take
+from spinta.utils.money import dump_money_values
 from spinta.utils.schema import NA
 
 
@@ -27,8 +28,7 @@ def before_write(
     if dtype.prop.list:
         return {}
     else:
-        # JSONB column, Decimal money is not JSON serializable
-        return take({dtype.prop.place: dump_money(dtype, data.patch)})
+        return take({dtype.prop.place: dump_money_values(data.patch)})
 
 
 @commands.after_write.register(Context, Array, PostgreSQL)

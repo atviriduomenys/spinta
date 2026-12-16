@@ -21,13 +21,13 @@ from spinta.types.datatype import (
     Number,
     String,
     Time,
-    format_money,
 )
 from spinta.types.geometry.components import Geometry
 from spinta.ufuncs.querybuilder.components import Selected
 from spinta.ufuncs.resultbuilder.components import ResultBuilder
 from spinta.ufuncs.resultbuilder.helpers import get_row_value
 from spinta.utils.config import asbool
+from spinta.utils.money import MoneyValue
 
 
 @ufunc.resolver(ResultBuilder)
@@ -52,12 +52,12 @@ def _money_operand(env: ResultBuilder, sel: Selected) -> Any:
 
 
 @ufunc.resolver(ResultBuilder, Selected, Selected)
-def money(env: ResultBuilder, amount: Selected, currency: Selected) -> str | None:
+def money(env: ResultBuilder, amount: Selected, currency: Selected) -> MoneyValue | None:
     amount = _money_operand(env, amount)
     currency = _money_operand(env, currency)
     if amount is None:
         return None
-    return format_money(_money_amount(env, amount), currency)
+    return MoneyValue(_money_amount(env, amount), currency)
 
 
 def _money_amount(env: ResultBuilder, amount: Any) -> Decimal:

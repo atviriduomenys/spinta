@@ -1,5 +1,4 @@
 from types import AsyncGeneratorType
-from typing import Any
 
 import sqlalchemy as sa
 
@@ -9,7 +8,6 @@ from spinta.backends.postgresql.components import PostgreSQL
 from spinta.backends.postgresql.sqlalchemy import utcnow
 from spinta.components import Context, DataItem, Model, Property
 from spinta.core.enums import Action
-from spinta.types.datatype import dump_money
 from spinta.utils.json import fix_data_for_json
 
 
@@ -122,9 +120,4 @@ def _filter_data_by_action(data: DataItem) -> dict:
     if data.action == Action.MOVE:
         return {"_id": data.patch.get("_id")}
 
-    return {k: _dump_money(data.model, k, v) for k, v in data.patch.items() if not k.startswith("_")}
-
-
-def _dump_money(model: Model, key: str, value: Any) -> Any:
-    prop = model.flatprops.get(key) if model else None
-    return value if prop is None else dump_money(prop.dtype, value)
+    return {k: v for k, v in data.patch.items() if not k.startswith("_")}
