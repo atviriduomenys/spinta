@@ -170,6 +170,25 @@ def format_money(amount: Decimal, currency: str | None) -> str:
     return f"{amount} {currency}" if currency else amount
 
 
+def parse_money(value: Any, currency: str | None) -> Decimal:
+    if isinstance(value, bool):
+        raise ValueError(value)
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, Decimal | float):
+        # `str()` keeps the given digits, `Decimal(0.1)` would not
+        amount = Decimal(str(value))
+        if not amount.is_finite():
+            raise ValueError(value)
+        return amount
+    if isinstance(value, str):
+        match = _money_re.match(value)
+        if match is None or match.group(2) not in (None, currency):
+            raise ValueError(value)
+        return Decimal(match.group(1))
+    raise ValueError(value)
+
+
 class Money(Number):
     # Currency code (ISO 4217) is the property unit, given in `property.ref`,
     # or comes with each value from `prepare: money(amount, currency)`.
@@ -177,22 +196,10 @@ class Money(Number):
     def load(self, value: Any):
         if value is None or value is NA:
             return value
-        if isinstance(value, bool):
+        try:
+            return parse_money(value, self.prop.unit)
+        except ValueError:
             raise exceptions.InvalidValue(self, value=value)
-        if isinstance(value, int | Decimal):
-            return Decimal(value)
-        if isinstance(value, float):
-            # `str()` keeps the given digits, `Decimal(0.1)` would not
-            return Decimal(str(value))
-        if isinstance(value, str):
-            match = _money_re.match(value)
-            if match is None:
-                raise exceptions.InvalidValue(self, value=value)
-            amount, currency = match.groups()
-            if currency is not None and currency != self.prop.unit:
-                raise exceptions.InvalidValue(self, value=value)
-            return Decimal(amount)
-        raise exceptions.InvalidValue(self, value=value)
 
     def dump(self, value: Decimal) -> str:
         # A string, because float() would round large amounts

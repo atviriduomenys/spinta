@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -88,6 +89,9 @@ def test_money_load(tmp_path: Path, rc: RawConfig, value: object, expected: Deci
         "123,45",
         "123.45 EUR extra",
         [1],
+        Decimal("Infinity"),
+        Decimal("NaN"),
+        float("inf"),
     ],
 )
 def test_money_load_invalid(tmp_path: Path, rc: RawConfig, value: object):
@@ -648,3 +652,129 @@ def test_money_is_not_a_page_key(tmp_path: Path, rc: RawConfig):
     manifest = load_manifest(rc, MANIFEST, tmp_path=tmp_path)
     prop = manifest.get_objects()["model"]["datasets/gov/example/Product"].properties["price"]
     assert not is_page_key_type(prop.dtype)
+
+
+def test_money_csv_filter_with_currency(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,price\nDuona,0.1 EUR\nKava,0.10\nArbata,0.2 EUR")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | access
+    example                  |          |      |                       |
+      | res                  | dask/csv |      | memory://products.csv |
+      |   |   | Product      |          | name |                       |
+      |   |   |   | name     | string   |      | name                  | open
+      |   |   |   | price    | money    | EUR  | price                 | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall", "search"])
+
+    resp = app.get("/example/Product?price=0.1")
+    assert listdata(resp, "name") == ["Duona", "Kava"]
+
+
+def test_money_json_filter(tmp_path: Path, rc: RawConfig):
+    json_file = tmp_path / "products.json"
+    json_file.write_text(
+        json.dumps({"products": [{"name": "Duona", "price": 0.1}, {"name": "Kava", "price": "0.1 EUR"}]})
+    )
+    context, manifest = prepare_manifest(
+        rc,
+        f"""
+    d | r | b | m | property | type      | ref  | source      | access
+    example                  |           |      |             |
+      | res                  | dask/json |      | {json_file} |
+      |   |   | Product      |           | name | products    |
+      |   |   |   | name     | string    |      | name        | open
+      |   |   |   | price    | money     | EUR  | price       | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall", "search"])
+
+    resp = app.get("/example/Product?price=0.1")
+    assert listdata(resp, "name") == ["Duona", "Kava"]
+
+
+def test_money_csv_cast_empty_cell(rc: RawConfig, fs: AbstractFileSystem):
+    fs.pipe("products.csv", b"name,price\nDuona,1.99\nKava,")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare | access
+    example                  |          |      |                       |         |
+      | res                  | dask/csv |      | memory://products.csv |         |
+      |   |   | Product      |          | name |                       |         |
+      |   |   |   | name     | string   |      | name                  |         | open
+      |   |   |   | price    | money    | EUR  | price                 | cast()  | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "price", sort=False) == [("Duona", "1.99 EUR"), ("Kava", None)]
+
+
+def test_money_prepare_sql_cast_null(rc: RawConfig, tmp_path: Path, sqlite: Sqlite):
+    dataset = "example/money"
+    create_tabular_manifest(
+        rc,
+        tmp_path / "manifest.csv",
+        f"""
+    d | r | b | m | property | type    | ref | source  | prepare | access
+    {dataset}                |         |     |         |         |
+      | resource             | sql     | sql |         |         |
+      |   |   | Product      |         | id  | product |         |
+      |   |   |   | id       | integer |     | id      |         | open
+      |   |   |   | price    | money   | EUR | price   | cast()  | open
+    """,
+    )
+    sqlite.init({"product": [sa.Column("id", sa.Integer), sa.Column("price", sa.Text)]})
+    sqlite.write("product", [{"id": 1, "price": None}])
+
+    app = create_client(rc, tmp_path, sqlite)
+    app.authmodel(dataset, ["getall"])
+
+    resp = app.get(f"/{dataset}/Product")
+    assert listdata(resp, "id", "price") == [(1, None)]
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_postgresql_array(
+    manifest_type: str,
+    tmp_path: Path,
+    rc: RawConfig,
+    postgresql: str,
+    request: FixtureRequest,
+):
+    context = bootstrap_manifest(
+        rc,
+        MANIFEST_NESTED,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/NestedOrder"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "getone", "changes"])
+
+    prices = ["9007199254740993.01 EUR", "0.10 EUR"]
+    resp = app.post(f"/{model}", json={"prices": prices})
+    assert resp.status_code == 201, resp.json()
+    assert resp.json()["prices"] == prices
+
+    resp = app.get(f"/{model}/{resp.json()['_id']}")
+    assert resp.json()["prices"] == prices
+
+    resp = app.get(f"/{model}/:changes")
+    assert [change["prices"] for change in resp.json()["_data"]] == [prices]

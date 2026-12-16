@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from functools import reduce
+from functools import partial, reduce
 from typing import Any
 
 from dask.dataframe import Series
@@ -33,7 +33,17 @@ from spinta.exceptions import (
     SourceCannotBeList,
     SourceOrPrepareNotAllowed,
 )
-from spinta.types.datatype import Boolean, DataType, ExternalRef, Integer, Money, Number, PrimaryKey, Ref
+from spinta.types.datatype import (
+    Boolean,
+    DataType,
+    ExternalRef,
+    Integer,
+    Money,
+    Number,
+    PrimaryKey,
+    Ref,
+    parse_money,
+)
 from spinta.types.text.components import Text
 from spinta.ufuncs.components import ForeignProperty
 from spinta.ufuncs.querybuilder.helpers import process_literal_value
@@ -609,9 +619,17 @@ def eq_(env: DaskDataFrameQueryBuilder, dtype: Number, obj: object) -> Series:
 
 @ufunc.resolver(DaskDataFrameQueryBuilder, Money, object, name="eq")
 def eq_(env: DaskDataFrameQueryBuilder, dtype: Money, obj: object) -> Series:
-    # Money columns hold Decimal, and Decimal("0.1") != 0.1
+    # Source may hold floats or "0.1 EUR" strings, and Decimal("0.1") != 0.1
     name = dtype.prop.external.name
-    return env.dataframe[name] == dtype.load(obj)
+    column = env.dataframe[name].map(partial(_parse_money, currency=dtype.prop.unit), meta=(name, object))
+    return column == dtype.load(obj)
+
+
+def _parse_money(value: Any, currency: str | None) -> Any:
+    try:
+        return parse_money(value, currency)
+    except ValueError:
+        return value
 
 
 @ufunc.resolver(DaskDataFrameQueryBuilder, Boolean, object, name="eq")
