@@ -12,7 +12,7 @@ from spinta.datasets.backends.dataframe.commands.read import dask_get_all, param
 from spinta.datasets.backends.dataframe.ufuncs.components import TabularResource
 from spinta.dimensions.param.components import ResolvedParams
 from spinta.dimensions.param.helpers import get_param_props, linked_param_values, resolve_url_query_params
-from spinta.types.datatype import DataType, Money
+from spinta.types.datatype import DataType, Money, Number
 from spinta.typing import ObjectData
 
 
@@ -60,7 +60,8 @@ def _csv_converters(model: Model) -> dict[str, Callable[[str], Any]]:
     }
     for name in _money_amount_props(model):
         prop = model.flatprops.get(name)
-        if prop and prop.external and prop.external.name:
+        # Integer amounts are exact already
+        if prop and isinstance(prop.dtype, Number) and prop.external and prop.external.name:
             converters[prop.external.name] = _to_decimal
     return converters
 

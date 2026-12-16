@@ -869,3 +869,42 @@ def test_money_prepare_csv_precision(rc: RawConfig, fs: AbstractFileSystem):
     # `amount` is still a float `number` for filters
     resp = app.get("/example/Product?amount=1.99")
     assert listdata(resp, "name") == ["Kava"]
+
+
+@pytest.mark.parametrize(
+    "amount_type, amount_prepare, amount, expected",
+    [
+        ("integer", "", "5", 5),
+        ("number", "cast()", "9007199254740993.01", 9007199254740993.01),
+    ],
+)
+def test_money_prepare_csv_amount_types(
+    rc: RawConfig,
+    fs: AbstractFileSystem,
+    amount_type: str,
+    amount_prepare: str,
+    amount: str,
+    expected: object,
+):
+    fs.pipe("products.csv", f"name,amount,currency\nDuona,{amount},EUR".encode())
+    context, manifest = prepare_manifest(
+        rc,
+        f"""
+    d | r | b | m | property | type          | ref  | source                | prepare                 | access
+    example                  |               |      |                       |                         |
+      | res                  | dask/csv      |      | memory://products.csv |                         |
+      |   |   | Product      |               | name |                       |                         |
+      |   |   |   | name     | string        |      | name                  |                         | open
+      |   |   |   | amount   | {amount_type} |      | amount                | {amount_prepare}        | open
+      |   |   |   | currency | string        |      | currency              |                         | open
+      |   |   |   | price    | money         |      |                       | money(amount, currency) | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall"])
+
+    resp = app.get("/example/Product")
+    assert resp.status_code == 200, resp.json()
+    assert listdata(resp, "amount", "price") == [(expected, f"{amount} EUR")]

@@ -53,11 +53,18 @@ def _money_operand(env: ResultBuilder, sel: Selected) -> Any:
 
 @ufunc.resolver(ResultBuilder, Selected, Selected)
 def money(env: ResultBuilder, amount: Selected, currency: Selected) -> MoneyValue | None:
+    if _is_plain_cast(amount.prep):
+        # `number` cast() goes through float, the raw value is exact
+        amount = Selected(amount.item, amount.prop)
     amount = _money_operand(env, amount)
     currency = _money_operand(env, currency)
     if amount is None:
         return None
     return MoneyValue(_money_amount(env, amount), currency)
+
+
+def _is_plain_cast(prep: Any) -> bool:
+    return isinstance(prep, Expr) and prep.name == "cast" and not prep.args and not prep.kwargs
 
 
 def _money_amount(env: ResultBuilder, amount: Any) -> Decimal:
