@@ -26,7 +26,7 @@ New features:
   so amounts with more than 15 significant digits must be given as strings,
   for example ``price="123.45"``. Without ``ref``, the value is computed from
   two other properties with ``prepare: money(amount, currency)``, which may be
-  private (`#40`_).
+  private; a ``number`` amount read from CSV is kept exact for it too (`#40`_).
 
 Improvements:
 

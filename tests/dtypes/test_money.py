@@ -808,3 +808,64 @@ def test_money_csv_converters_nested(rc: RawConfig):
     )
     model = commands.get_model(context, manifest, "example/Product")
     assert _csv_converters(model) == {"price": _to_decimal}
+
+
+@pytest.mark.manifests("internal_sql", "csv")
+def test_money_postgresql_array_ne(
+    manifest_type: str,
+    tmp_path: Path,
+    rc: RawConfig,
+    postgresql: str,
+    request: FixtureRequest,
+):
+    context = bootstrap_manifest(
+        rc,
+        MANIFEST_NESTED,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        manifest_type=manifest_type,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/NestedOrder"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "getall", "search"])
+
+    first = app.post(f"/{model}", json={"prices": ["1 EUR", "2 EUR"]}).json()["_id"]
+    app.post(f"/{model}", json={"prices": ["3 EUR"]})
+
+    for query in ["prices!=3", 'prices!="3 EUR"']:
+        resp = app.get(f"/{model}?{query}")
+        assert [row["_id"] for row in resp.json()["_data"]] == [first], query
+
+
+def test_money_prepare_csv_precision(rc: RawConfig, fs: AbstractFileSystem):
+    # A `number` amount column is still read exactly when it feeds `money()`
+    fs.pipe("products.csv", b"name,amount,currency\nDuona,9007199254740993.01,EUR\nKava,1.99,USD")
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property | type     | ref  | source                | prepare                 | access
+    example                  |          |      |                       |                         |
+      | res                  | dask/csv |      | memory://products.csv |                         |
+      |   |   | Product      |          | name |                       |                         |
+      |   |   |   | name     | string   |      | name                  |                         | open
+      |   |   |   | amount   | number   |      | amount                |                         | open
+      |   |   |   | currency | string   |      | currency              |                         | open
+      |   |   |   | price    | money    |      |                       | money(amount, currency) | open
+    """,
+        mode=Mode.external,
+    )
+    context.loaded = True
+    app = create_test_client(context)
+    app.authmodel("example/Product", ["getall", "search"])
+
+    resp = app.get("/example/Product")
+    assert listdata(resp, "name", "amount", "price", sort=False) == [
+        ("Duona", 9007199254740993.01, "9007199254740993.01 EUR"),
+        ("Kava", 1.99, "1.99 USD"),
+    ]
+
+    # `amount` is still a float `number` for filters
+    resp = app.get("/example/Product?amount=1.99")
+    assert listdata(resp, "name") == ["Kava"]

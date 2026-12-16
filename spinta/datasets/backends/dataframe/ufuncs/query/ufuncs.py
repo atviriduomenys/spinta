@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from decimal import Decimal
 from functools import partial, reduce
 from typing import Any
 
 from dask.dataframe import Series
+from pandas.api.types import is_numeric_dtype
 
 from spinta.backends.helpers import is_custom_id_prop, is_custom_revision_prop
 from spinta.components import Property
@@ -614,7 +616,15 @@ def eq_(env: DaskDataFrameQueryBuilder, dtype: Integer, obj: object) -> Series:
 @ufunc.resolver(DaskDataFrameQueryBuilder, Number, object, name="eq")
 def eq_(env: DaskDataFrameQueryBuilder, dtype: Number, obj: object) -> Series:
     name = dtype.prop.external.name
-    return env.dataframe[name] == obj
+    column = env.dataframe[name]
+    if not is_numeric_dtype(column.dtype):
+        # Amount of `money()` is read as Decimal, but `number` compares as float
+        column = column.map(_decimal_to_float, meta=(name, object))
+    return column == obj
+
+
+def _decimal_to_float(value: Any) -> Any:
+    return float(value) if isinstance(value, Decimal) else value
 
 
 @ufunc.resolver(DaskDataFrameQueryBuilder, Money, object, name="eq")
