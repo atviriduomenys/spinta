@@ -6,6 +6,8 @@ import uuid
 
 from shapely.geometry.base import BaseGeometry
 
+from spinta.utils.money import MoneyValue
+
 
 def fix_data_for_json(data):
     if isinstance(data, dict):
@@ -20,6 +22,8 @@ def fix_data_for_json(data):
         return base64.b64encode(data).decode("ascii")
     if isinstance(data, pathlib.Path):
         return str(data)
+    if isinstance(data, MoneyValue):
+        return data.dump()
     if isinstance(data, decimal.Decimal):
         return float(data)
     if isinstance(data, int | float | str | type(None)):

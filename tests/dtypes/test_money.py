@@ -1,4 +1,6 @@
+import copy
 import json
+import pickle
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,11 +13,11 @@ from pytest import FixtureRequest
 from spinta import commands
 from spinta.backends.helpers import validate_and_return_transaction
 from spinta.backends.memory.components import Memory
-from spinta.cli.helpers.push.components import PushRow
 from spinta.commands.write import dataitem_from_payload
 from spinta.components import Store
 from spinta.core.config import RawConfig
 from spinta.core.enums import Mode
+from spinta.datasets.backends.dataframe.backends.csv.commands.read import _csv_converters, _to_decimal
 from spinta.exceptions import CurrencyNotGiven, InvalidCurrencyCode, InvalidValue
 from spinta.manifests.components import Manifest
 from spinta.testing.client import create_client, create_test_client
@@ -25,6 +27,8 @@ from spinta.testing.manifest import bootstrap_manifest, load_manifest, prepare_m
 from spinta.testing.tabular import create_tabular_manifest
 from spinta.types.datatype import Money
 from spinta.ufuncs.loadbuilder.helpers import is_page_key_type
+from spinta.utils.json import fix_data_for_json
+from spinta.utils.money import MoneyValue
 
 MANIFEST = """
 d | r | b | m | property | type  | ref
@@ -560,16 +564,23 @@ backends/postgres/dtypes/money       |        |
 """
 
 
-def test_money_dump_nested(tmp_path: Path, rc: RawConfig):
-    manifest = load_manifest(rc, MANIFEST_NESTED, tmp_path=tmp_path)
-    model = manifest.get_objects()["model"]["backends/postgres/dtypes/money/NestedOrder"]
-    amount = Decimal("9007199254740993.01")
-    row = PushRow(model, {"_id": "1", "details": {"price": amount}, "prices": [amount, None]})
-    assert row.data == {
+def test_money_value_to_json():
+    # No manifest needed, so nested objects, arrays and refs work alike
+    amount = MoneyValue("9007199254740993.01", "EUR")
+    data = {"_id": "1", "details": {"price": amount}, "prices": [amount, None], "ref": {"_id": "2", "price": amount}}
+    assert fix_data_for_json(data) == {
         "_id": "1",
         "details": {"price": "9007199254740993.01 EUR"},
         "prices": ["9007199254740993.01 EUR", None],
+        "ref": {"_id": "2", "price": "9007199254740993.01 EUR"},
     }
+
+
+def test_money_value_keeps_currency():
+    amount = MoneyValue("0.10", "EUR")
+    assert copy.deepcopy(amount).currency == "EUR"
+    assert pickle.loads(pickle.dumps(amount)).currency == "EUR"
+    assert amount == Decimal("0.1")
 
 
 @pytest.mark.manifests("internal_sql", "csv")
@@ -778,3 +789,22 @@ def test_money_postgresql_array(
 
     resp = app.get(f"/{model}/:changes")
     assert [change["prices"] for change in resp.json()["_data"]] == [prices]
+
+
+def test_money_csv_converters_nested(rc: RawConfig):
+    # Dask CSV does not read objects yet, but nested money must not become float when it does
+    context, manifest = prepare_manifest(
+        rc,
+        """
+    d | r | b | m | property      | type     | ref  | source                | access
+    example                       |          |      |                       |
+      | res                       | dask/csv |      | memory://products.csv |
+      |   |   | Product           |          | name |                       |
+      |   |   |   | name          | string   |      | name                  | open
+      |   |   |   | details       | object   |      |                       | open
+      |   |   |   | details.price | money    | EUR  | price                 | open
+    """,
+        mode=Mode.external,
+    )
+    model = commands.get_model(context, manifest, "example/Product")
+    assert _csv_converters(model) == {"price": _to_decimal}

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import re
 import uuid
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -15,6 +14,7 @@ from spinta.exceptions import Base32TypeOnlyAllowedOnIdOrRevision
 from spinta.manifests.components import Manifest
 from spinta.manifests.tabular.constants import DataTypeEnum
 from spinta.types.helpers import check_no_extra_keys, set_dtype_backend
+from spinta.utils.money import MoneyValue, format_money, parse_money
 from spinta.utils.schema import NA, NotAvailable
 from spinta.utils.types import is_str_uuid
 
@@ -160,35 +160,6 @@ class Number(DataType):
     pass
 
 
-MONEY_PATTERN = r"^([+-]?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$"
-_money_re = re.compile(MONEY_PATTERN)
-
-
-def format_money(amount: Decimal, currency: str | None) -> str:
-    # Fixed point, because `1E-7` would not load back
-    amount = format(amount, "f")
-    return f"{amount} {currency}" if currency else amount
-
-
-def parse_money(value: Any, currency: str | None) -> Decimal:
-    if isinstance(value, bool):
-        raise ValueError(value)
-    if isinstance(value, int):
-        return Decimal(value)
-    if isinstance(value, Decimal | float):
-        # `str()` keeps the given digits, `Decimal(0.1)` would not
-        amount = Decimal(str(value))
-        if not amount.is_finite():
-            raise ValueError(value)
-        return amount
-    if isinstance(value, str):
-        match = _money_re.match(value)
-        if match is None or match.group(2) not in (None, currency):
-            raise ValueError(value)
-        return Decimal(match.group(1))
-    raise ValueError(value)
-
-
 class Money(Number):
     # Currency code (ISO 4217) is the property unit, given in `property.ref`,
     # or comes with each value from `prepare: money(amount, currency)`.
@@ -197,24 +168,15 @@ class Money(Number):
         if value is None or value is NA:
             return value
         try:
-            return parse_money(value, self.prop.unit)
+            return MoneyValue(parse_money(value, self.prop.unit), self.prop.unit)
         except ValueError:
             raise exceptions.InvalidValue(self, value=value)
 
     def dump(self, value: Decimal) -> str:
         # A string, because float() would round large amounts
+        if isinstance(value, MoneyValue):
+            return value.dump()
         return format_money(value, self.prop.unit)
-
-
-def dump_money(dtype: DataType, value: Any) -> Any:
-    # Money nested in objects and arrays too, fix_data_for_json() would make it a float
-    if isinstance(dtype, Money) and isinstance(value, Decimal):
-        return dtype.dump(value)
-    if isinstance(dtype, Object) and dtype.properties and isinstance(value, dict):
-        return {k: dump_money(dtype.properties[k].dtype, v) if k in dtype.properties else v for k, v in value.items()}
-    if isinstance(dtype, Array) and dtype.items and isinstance(value, list):
-        return [dump_money(dtype.items.dtype, v) for v in value]
-    return value
 
 
 class Boolean(DataType):

@@ -1,5 +1,5 @@
 from spinta.core.enums import Action
-from spinta.types.datatype import MONEY_PATTERN
+from spinta.utils.money import MONEY_PATTERN
 
 #: Property types Spinta serves under `/{model}/{id}/{property}`. Anything else
 #: raises `UnavailableSubresource`, see `spinta.commands.read.getone`.
