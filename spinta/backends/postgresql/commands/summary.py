@@ -58,9 +58,11 @@ def _handle_numeric_summary(connection, model_prop: Property):
         half_bin_size = bin_size / 2
 
         # reason for 'max_value + min(0.01, bin_size*0.01)', is that WIDTH_BUCKET max is not inclusive, so you need to increase it by small amount
+        # NUMERIC (money) gives Decimal, which does not mix with float
+        margin = type(bin_size)("0.01")
         result = connection.execute(f'''
             SELECT 
-                WIDTH_BUCKET("{prop}", {min_value}, {max_value + min(0.01, bin_size * 0.01)}, 100) AS bucket, 
+                WIDTH_BUCKET("{prop}", {min_value}, {max_value + min(margin, bin_size * margin)}, 100) AS bucket, 
                 COUNT(*) AS count,
                 MIN(_id::text) AS _id
             FROM {table_identifier.pg_escaped_qualified_name} 

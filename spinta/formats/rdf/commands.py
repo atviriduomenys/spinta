@@ -34,6 +34,7 @@ from spinta.types.datatype import (
     ExternalRef,
     File,
     Inherit,
+    Money,
     Number,
     Object,
     PageType,
@@ -446,6 +447,20 @@ def prepare_dtype_for_response(
     select: dict = None,
 ):
     return _create_element(name=data["_elem_name"], text=str(value))
+
+
+@commands.prepare_dtype_for_response.register(Context, Rdf, Money, Decimal)
+def prepare_dtype_for_response(
+    context: Context,
+    fmt: Rdf,
+    dtype: Money,
+    value: Decimal,
+    *,
+    data: dict[str, Any],
+    action: Action,
+    select: dict = None,
+):
+    return _create_element(name=data["_elem_name"], text=dtype.dump(value))
 
 
 @commands.prepare_dtype_for_response.register(Context, Rdf, Ref, (dict, str, type(None)))
