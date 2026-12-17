@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -92,6 +93,7 @@ def replace_undeclared_ref_with_object(
     new_dtype.type_args = []
     new_dtype.prop = prop
     new_dtype.properties = {}
+    new_dtype.downgraded = True
     prop.dtype = new_dtype
     set_dtype_backend(new_dtype)
 
@@ -112,6 +114,23 @@ def replace_undeclared_ref_with_object(
             prepare=f'update(type:"{original_type}", ref:"{ref_str}")',
             level=4,
         )
+    )
+
+
+# Only the comment `replace_undeclared_ref_with_object` writes, not any other type update.
+_DOWNGRADE_COMMENT = re.compile(
+    r"""update\(\s*type\s*:\s*(["'])(ref|backref|array)\1\s*,\s*ref\s*:\s*(["'])[^"']+\3\s*\)"""
+)
+
+
+def is_downgraded_ref(prop: Property) -> bool:
+    """`prop` was downgraded by `replace_undeclared_ref_with_object`, either now
+    or before the manifest was written out, which leaves only the comment."""
+    if getattr(prop.dtype, "downgraded", False):
+        return True
+    return any(
+        comment.parent == "type" and _DOWNGRADE_COMMENT.fullmatch(str(comment.prepare or "").strip())
+        for comment in prop.comments or []
     )
 
 
