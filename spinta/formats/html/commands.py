@@ -55,6 +55,7 @@ from spinta.types.datatype import (
     ExternalRef,
     File,
     Inherit,
+    Money,
     Number,
     Object,
     PageType,
@@ -540,6 +541,20 @@ def prepare_dtype_for_response(
     select: dict = None,
 ):
     return Cell(value)
+
+
+@commands.prepare_dtype_for_response.register(Context, Html, Money, Decimal)
+def prepare_dtype_for_response(
+    context: Context,
+    fmt: Html,
+    dtype: Money,
+    value: Decimal,
+    *,
+    data: dict[str, Any],
+    action: Action,
+    select: dict = None,
+):
+    return Cell(dtype.dump(value))
 
 
 @commands.prepare_dtype_for_response.register(Context, Html, Binary, bytes)

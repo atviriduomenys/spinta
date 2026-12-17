@@ -164,7 +164,7 @@ class Money(Number):
     # Currency code (ISO 4217) is the property unit, given in `property.ref`,
     # or comes with each value from `prepare: money(amount, currency)`.
 
-    def load(self, value: Any):
+    def load(self, value: Any) -> MoneyValue | None:
         if value is None or value is NA:
             return value
         try:

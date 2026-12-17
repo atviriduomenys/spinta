@@ -2484,3 +2484,30 @@ def test_summary_geometry_long_name(rc: RawConfig, postgresql: str, request: Fix
         json_response["_data"][2],
         {"cluster": 1, "centroid": "POINT(40 80)", "_id": resp_40_80.json()["_id"], "_type": model_name},
     )
+
+
+def test_summary_money(rc: RawConfig, postgresql: str, request: FixtureRequest):
+    context = bootstrap_manifest(
+        rc,
+        """
+            d | r | b | m | property | type  | ref | access
+            example/summary/money    |       |     |
+              |   |   | Test         |       |     |
+              |   |   |   | value    | money | EUR | open
+            """,
+        backend=postgresql,
+        request=request,
+    )
+    app = create_test_client(context)
+    app.authmodel("example/summary/money", ["insert", "getall", "search"])
+    resp_1 = app.post("/example/summary/money/Test", json={"value": "1 EUR"})
+    app.post("/example/summary/money/Test", json={"value": "101 EUR"})
+    response = app.get("/example/summary/money/Test/:summary/value")
+    assert response.status_code == 200, response.json()
+    json_response = response.json()
+
+    assert len(json_response["_data"]) == 100
+    assert dict_equals(
+        json_response["_data"][0],
+        {"bin": 1.5, "count": 1, "_type": "example/summary/money/Test", "_id": resp_1.json()["_id"]},
+    )

@@ -908,3 +908,29 @@ def test_money_prepare_csv_amount_types(
     resp = app.get("/example/Product")
     assert resp.status_code == 200, resp.json()
     assert listdata(resp, "amount", "price") == [(expected, f"{amount} EUR")]
+
+
+@pytest.mark.parametrize("fmt", ["html", "rdf"])
+def test_money_html_rdf(tmp_path: Path, rc: RawConfig, postgresql: str, request: FixtureRequest, fmt: str):
+    context = bootstrap_manifest(
+        rc,
+        """
+    d | r | b | m | property | type  | ref | access
+    backends/postgres/dtypes/money/format |  |     |
+      |   |   | Product      |       |     |
+      |   |   |   | price    | money | EUR | open
+    """,
+        backend=postgresql,
+        tmp_path=tmp_path,
+        request=request,
+        full_load=True,
+    )
+    model = "backends/postgres/dtypes/money/format/Product"
+    app = create_test_client(context)
+    app.authmodel(model, ["insert", "getall"])
+    resp = app.post(f"/{model}", json={"price": "1.99 EUR"})
+    assert resp.status_code == 201, resp.json()
+
+    resp = app.get(f"/{model}/:format/{fmt}")
+    assert resp.status_code == 200
+    assert "1.99 EUR" in resp.text
