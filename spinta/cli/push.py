@@ -11,7 +11,7 @@ from spinta.cli.helpers.auth import require_auth
 from spinta.cli.helpers.data import ensure_data_dir
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.manifest import convert_str_to_manifest_path
-from spinta.cli.helpers.message import cli_error
+from spinta.cli.helpers.message import cli_error, cli_message
 from spinta.cli.helpers.push.components import State
 from spinta.cli.helpers.push.error import get_rows_with_errors_counts
 from spinta.cli.helpers.push.read import read_rows
@@ -78,6 +78,9 @@ def push(
         False,
         "--sync",
         help=("Synchronize push state and keymap, in {data_path}/push/{remote}.db and {data_path}/keymap.db"),
+    ),
+    ignore_sync_errors: bool = Option(
+        False, "--ignore-sync-errors", help="Use existing local state to push models whose push state sync failed."
     ),
     read_timeout: float = Option(
         300,
@@ -177,7 +180,7 @@ def push(
 
         # Synchronize push state
         if synchronize_state:
-            sync_push_state(
+            failed_models = sync_push_state(
                 context=context,
                 models=models,
                 client=client,
@@ -189,6 +192,14 @@ def push(
                 max_retries=max_retries,
                 delay_range=delay_range,
             )
+
+            if failed_models and not ignore_sync_errors:
+                for model in failed_models:
+                    cli_message(
+                        f"WARNING: Skipping {model.model_type()} because push state synchronization failed. "
+                        "Use --ignore-sync-errors to push using the existing local state."
+                    )
+                models = [model for model in models if model not in failed_models]
 
         initial_page_data = load_initial_page_data(context, state.metadata, models, incremental, override_page)
 

@@ -1,4 +1,5 @@
 import datetime
+from collections.abc import Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -16,6 +17,10 @@ from spinta.commands.read import PaginationMetaData, get_paginated_values
 from spinta.components import Config, Context, Model, Page, PageBy, Property, get_page_size
 from spinta.core.enums import Action
 from spinta.utils.response import get_request_with_retries
+
+
+class PushStateFetchError(Exception):
+    """The remote model could not be read completely."""
 
 
 def _build_push_state_sync_url(server: str, model: str, page: str, page_columns: list[str], limit: int):
@@ -74,17 +79,14 @@ def _fetch_all_model_data(
             delay_range=delay_range,
         )
         if not result.ok:
-            cli_message(f"ERROR: Failed to fetch data for model {model.model_type()}.", progress_bar)
-            break
+            raise PushStateFetchError(f"Failed to fetch data for model {model.model_type()}.")
 
         resp_data = result.data
-        if not isinstance(resp_data, dict):
-            cli_message(
-                f"ERROR: Unknown data format from response {type(resp_data)}, expected dictionary", progress_bar
-            )
-            break
+        if not isinstance(resp_data, dict) or not isinstance(resp_data.get("_data"), list):
+            error_counter.increase()
+            raise PushStateFetchError(f"Invalid response for model {model.model_type()}: expected a '_data' list.")
 
-        data = resp_data.get("_data")
+        data = resp_data["_data"]
         if not data:
             break
 
@@ -94,7 +96,7 @@ def _fetch_all_model_data(
         yield from data
 
 
-def _get_state_rows_with_id(context: Context, table: sa.Table, size: int) -> sa.engine.LegacyCursorResult:
+def _get_state_rows_with_id(context: Context, table: sa.Table, size: int) -> Iterator[sa.engine.Row]:
     conn = context.get("push.state.conn")
 
     model_page = Page()
@@ -221,6 +223,48 @@ def _insert_row_to_push_state(
     )
 
 
+def _merge_push_state(
+    context: Context,
+    model: Model,
+    table: sa.Table,
+    target_data: Iterator[dict],
+    state_data: Iterator[sa.engine.Row],
+    main_bar: tqdm.tqdm | None,
+    model_bar: tqdm.tqdm | None,
+):
+    conn = context.get("push.state.conn")
+    target_row = next(target_data, None)
+    state_row = next(state_data, None)
+    while target_row is not None or state_row is not None:
+        target_id = target_row["_id"] if target_row is not None else None
+        state_id = state_row["id"] if state_row is not None else None
+
+        if main_bar is not None and model_bar is not None:
+            main_bar.update(1)
+            model_bar.update(1)
+
+        if target_row is None:
+            _delete_row_from_push_state(conn, table, state_id)
+            state_row = next(state_data, None)
+            continue
+
+        if state_row is None:
+            _insert_row_to_push_state(context, model, conn, table, target_row)
+            target_row = next(target_data, None)
+            continue
+
+        if target_id == state_id:
+            _update_row_from_push_state(context, model, conn, table, state_id, target_row, state_row)
+            target_row = next(target_data, None)
+            state_row = next(state_data, None)
+        elif target_id < state_id:
+            _insert_row_to_push_state(context, model, conn, table, target_row)
+            target_row = next(target_data, None)
+        else:
+            _delete_row_from_push_state(conn, table, state_id)
+            state_row = next(state_data, None)
+
+
 def sync_push_state(
     context: Context,
     client,
@@ -232,14 +276,14 @@ def sync_push_state(
     timeout: tuple[float, float],
     max_retries: int,
     delay_range: tuple[float],
-):
+) -> list[Model]:
+    """Synchronize local state and return models whose remote state could not be fetched."""
+    failed_models = []
     config = context.get("config")
     conn = context.get("push.state.conn")
-    counters = {}
     main_bar = None
     if not no_progress_bar:
         main_bar = tqdm.tqdm(desc="SYNCHRONIZING PUSH STATE", ascii=True)
-        counters = {"_total": main_bar}
         echo()
 
     for model in models:
@@ -260,8 +304,7 @@ def sync_push_state(
 
         model_table = metadata.tables[model.name]
 
-        if not no_progress_bar:
-            counters[model_name] = tqdm.tqdm(desc=model_name, ascii=True)
+        model_bar = None if no_progress_bar else tqdm.tqdm(desc=model_name, ascii=True)
 
         target_data = _fetch_all_model_data(
             config=config,
@@ -272,43 +315,21 @@ def sync_push_state(
             timeout=timeout,
             retries=max_retries,
             delay_range=delay_range,
-            progress_bar=counters.get(model_name, main_bar),
+            progress_bar=model_bar,
         )
 
         state_data = _get_state_rows_with_id(context=context, table=model_table, size=size)
-        target_row = next(target_data, None)
-        state_row = next(state_data, None)
-        while target_row is not None or state_row is not None:
-            target_id = target_row["_id"] if target_row is not None else None
-            state_id = state_row["id"] if state_row is not None else None
+        try:
+            # A later page can fail after earlier pages have already changed this model's state.
+            with conn.begin_nested():
+                _merge_push_state(context, model, model_table, target_data, state_data, main_bar, model_bar)
+        except PushStateFetchError as exc:
+            failed_models.append(model)
+            cli_message(f"ERROR: {exc}", model_bar)
+        finally:
+            if model_bar is not None:
+                model_bar.close()
 
-            if not no_progress_bar:
-                counters["_total"].update(1)
-                counters[model_name].update(1)
-
-            if target_row is None:
-                _delete_row_from_push_state(conn, model_table, state_id)
-                state_row = next(state_data, None)
-                continue
-
-            if state_row is None:
-                _insert_row_to_push_state(context, model, conn, model_table, target_row)
-                target_row = next(target_data, None)
-                continue
-
-            if target_id == state_id:
-                _update_row_from_push_state(context, model, conn, model_table, state_id, target_row, state_row)
-                target_row = next(target_data, None)
-                state_row = next(state_data, None)
-            elif target_id < state_id:
-                _insert_row_to_push_state(context, model, conn, model_table, target_row)
-                target_row = next(target_data, None)
-            else:
-                _delete_row_from_push_state(conn, model_table, state_id)
-                state_row = next(state_data, None)
-
-        if model_name in counters:
-            counters[model_name].close()
-
-    if "_total" in counters:
-        counters["_total"].close()
+    if main_bar is not None:
+        main_bar.close()
+    return failed_models
