@@ -117,7 +117,7 @@ def build_url_path(query: list[UrlParseNode]):
             args[-1] = "=" + args[-1]
         if name == "path":
             parts.extend(args)
-        elif name in ("format", "ns", "changes"):
+        elif name in ("format", "ns", "changes", "info"):
             parts.extend([f":{name}"] + args)
         elif name == "custom-scope":
             parts.append(f"@{args[0]}")

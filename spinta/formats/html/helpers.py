@@ -52,6 +52,9 @@ def get_current_location(
     if model.name == "_ns":
         if last is not None:
             loc += [(last.title, None)]
+            namespace = params.model
+            if commands.has_dataset(context, namespace.manifest, namespace.name):
+                loc += [("Info", get_model_link(namespace, info=[]))]
 
     else:
         pk = params.pk
@@ -74,6 +77,8 @@ def get_current_location(
             loc += [("Changes", None)]
         else:
             loc += [("Changes", get_model_link(model, pk=pk, changes=[-10]))]
+            if not pk:
+                loc += [("Info", get_model_link(model, info=[]))]
 
     return loc
 
