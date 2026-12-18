@@ -239,6 +239,7 @@ def test_model(model, context, app):
             (backend, f"/backends/{backend}"),
             ("Report", None),
             ("Changes", f"/{model}/:changes/-10"),
+            ("Info", f"/{model}/:info"),
         ],
         "empty": False,
         "header": [
@@ -389,6 +390,7 @@ def test_dataset(app):
             ("json", "/datasets/json"),
             ("Rinkimai", None),
             ("Changes", "/datasets/json/Rinkimai/:changes/-10"),
+            ("Info", "/datasets/json/Rinkimai/:info"),
         ],
         "header": ["_id", "id", "pavadinimas"],
         "empty": False,
@@ -496,6 +498,7 @@ def test_nested_dataset(app):
             ("name", "/datasets/nested/dataset/name"),
             ("Model", None),
             ("Changes", "/datasets/nested/dataset/name/Model/:changes/-10"),
+            ("Info", "/datasets/nested/dataset/name/Model/:info"),
         ],
         "header": ["_id", "name"],
         "empty": False,

@@ -176,6 +176,7 @@ def context_current_location(rc: RawConfig) -> Context:
                 ("Government datasets", "/datasets/gov"),
                 ("vpt", "/datasets/gov/vpt"),
                 ("New data", None),
+                ("Info", "/datasets/gov/vpt/new/:info"),
             ],
         ),
         (
@@ -188,6 +189,7 @@ def context_current_location(rc: RawConfig) -> Context:
                 ("New data", "/datasets/gov/vpt/new"),
                 ("Cities", None),
                 ("Changes", "/datasets/gov/vpt/new/City/:changes/-10"),
+                ("Info", "/datasets/gov/vpt/new/City/:info"),
             ],
         ),
         (
@@ -272,6 +274,7 @@ def context_current_location_with_root(rc: RawConfig):
             [
                 ("🏠", "/"),
                 ("New data", None),
+                ("Info", "/datasets/gov/vpt/new/:info"),
             ],
         ),
         (
@@ -281,6 +284,7 @@ def context_current_location_with_root(rc: RawConfig):
                 ("New data", "/datasets/gov/vpt/new"),
                 ("Cities", None),
                 ("Changes", "/datasets/gov/vpt/new/City/:changes/-10"),
+                ("Info", "/datasets/gov/vpt/new/City/:info"),
             ],
         ),
         (

@@ -14,6 +14,13 @@ from spinta.utils.url import build_url_path, parse_url_path
             ],
         ),
         (
+            "foo/bar/:info",
+            [
+                {"name": "path", "args": ["foo", "bar"]},
+                {"name": "info", "args": []},
+            ],
+        ),
+        (
             "foo/bar/:format/csv",
             [
                 {"name": "path", "args": ["foo", "bar"]},
