@@ -409,6 +409,49 @@ def test_push_warns_when_model_update_report_fails(
     assert warning_detail in warnings[0].message
 
 
+@pytest.mark.parametrize("ignore_sync_errors", [False, True])
+def test_push_skips_models_with_failed_state_sync(
+    context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, geodb, request, ignore_sync_errors
+):
+    create_tabular_manifest(
+        context,
+        tmp_path / "manifest.csv",
+        striptable("""
+    d | r | b | m | property | type    | ref | source | access
+    datasets/gov/push_sync   |         |     |        |
+      | data                 | sql     |     |        |
+      |   |   | Country      |         | id  | salis  |
+      |   |   |   | id       | integer |     | id     | open
+      |   |   | Region       |         | id  | salis  |
+      |   |   |   | id       | integer |     | id     | open
+    """),
+    )
+    country = "datasets/gov/push_sync/Country"
+    region = "datasets/gov/push_sync/Region"
+    responses.add(responses.GET, f"https://example.com/{country}", status=502, json={})
+    localrc = create_rc(rc, tmp_path, geodb).fork({"sync_retry_count": 0})
+    remote = configure_remote_server(cli, localrc, rc, tmp_path, responses)
+    request.addfinalizer(remote.app.context.wipe_all)
+
+    args = ["push", "--sync", "-o", remote.url, "--credentials", remote.credsfile]
+    if ignore_sync_errors:
+        args.append("--ignore-sync-errors")
+    result = cli.invoke(localrc, args, fail=False)
+
+    assert result.exit_code == 1
+    warning = f"WARNING: Skipping {country} because push state synchronization failed."
+    assert result.stderr.count(warning) == (0 if ignore_sync_errors else 1)
+    if not ignore_sync_errors:
+        assert "--ignore-sync-errors" in result.stderr
+    remote.app.authmodel(region, ["getall", "search"])
+    remote.app.authmodel(country, ["getall", "search"])
+    assert len(remote.app.getdata(f"/{region}")) == 3
+    assert len(remote.app.getdata(f"/{country}")) == (3 if ignore_sync_errors else 0)
+    reports = {call.request.url for call in responses.calls if call.request.url.endswith("/:info/last_updated")}
+    assert f"{remote.url}{region}/:info/last_updated" in reports
+    assert (f"{remote.url}{country}/:info/last_updated" in reports) == ignore_sync_errors
+
+
 def test_push_without_progress_bar(context, postgresql, rc, cli: SpintaCliRunner, responses, tmp_path, geodb, request):
     create_tabular_manifest(
         context,
@@ -3154,6 +3197,8 @@ def test_push_default_timeout(
         remote.url,
         body=ReadTimeout(),
     )
+    # Push state sync must succeed so the model reaches the upload timeout.
+    responses.add(responses.GET, f"{remote.url}datasets/gov/example/Country", json={"_data": []})
     responses.add(
         responses.GET,
         re.compile(r"https://example.com/datasets/gov/example/Country/.*"),
@@ -3210,6 +3255,8 @@ def test_push_read_timeout(context, postgresql, rc, cli: SpintaCliRunner, respon
         remote.url,
         body=ReadTimeout(),
     )
+    # Push state sync must succeed so the model reaches the upload timeout.
+    responses.add(responses.GET, f"{remote.url}datasets/gov/example/Country", json={"_data": []})
     responses.add(
         responses.GET,
         re.compile(r"https://example.com/datasets/gov/example/Country/.*"),
@@ -3270,6 +3317,8 @@ def test_push_connect_timeout(
         remote.url,
         body=ConnectTimeout(),
     )
+    # Push state sync must succeed so the model reaches the upload timeout.
+    responses.add(responses.GET, f"{remote.url}datasets/gov/example/Country", json={"_data": []})
     responses.add(
         responses.GET,
         re.compile(r"https://example.com/datasets/gov/example/Country/.*"),
@@ -3330,6 +3379,8 @@ def test_push_connect_and_read_timeout(
         remote.url,
         body=ReadTimeout(),
     )
+    # Push state sync must succeed so the model reaches the upload timeout.
+    responses.add(responses.GET, f"{remote.url}datasets/gov/example/Country", json={"_data": []})
     responses.add(
         responses.GET,
         re.compile(r"https://example.com/datasets/gov/example/Country/.*"),
@@ -3394,6 +3445,8 @@ def test_push_timeout_with_retries(
         remote.url,
         body=ReadTimeout(),
     )
+    # Push state sync must succeed so the model reaches the upload timeout.
+    responses.add(responses.GET, f"{remote.url}datasets/gov/example/Country", json={"_data": []})
     responses.add(
         responses.GET,
         re.compile(r"https://example.com/datasets/gov/example/Country/.*"),

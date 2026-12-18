@@ -15,12 +15,15 @@ from requests import PreparedRequest
 from responses import GET, POST, RequestsMock
 
 from spinta import commands
-from spinta.backends.components import Backend
 from spinta.cli.helpers.errors import ErrorCounter
 from spinta.cli.helpers.push.components import PushRow, State
 from spinta.cli.helpers.push.read import read_rows
 from spinta.cli.helpers.push.state import init_push_state, reset_pushed
-from spinta.cli.helpers.push.sync import _build_push_state_sync_url, _fetch_all_model_data
+from spinta.cli.helpers.push.sync import (
+    PushStateFetchError,
+    _fetch_all_model_data,
+    sync_push_state,
+)
 from spinta.cli.helpers.push.utils import get_data_checksum
 from spinta.cli.helpers.push.write import (
     _map_sent_and_recv,
@@ -30,9 +33,8 @@ from spinta.cli.helpers.push.write import (
     push,
     send_request,
 )
-from spinta.components import Config, Model
+from spinta.components import Model
 from spinta.core.config import RawConfig
-from spinta.core.context import load_commands
 from spinta.manifests.tabular.helpers import striptable
 from spinta.testing.cli import SpintaCliRunner
 from spinta.testing.client import configure_remote_server, create_rc
@@ -365,67 +367,135 @@ def test_prepare_rows_with_errors_handles_ignored_404(responses: RequestsMock):
     assert error_counter.count == 0
 
 
+def _load_city_model(rc: RawConfig):
+    context, manifest = load_manifest_and_context(
+        rc.fork({"sync_page_size": 1}),
+        """
+        d | m | property | type   | ref  | access
+        example          |        |      |
+          | City         |        | code |
+          |   | code     | string |      | open
+        """,
+    )
+    model = commands.get_model(context, manifest, "example/City")
+    return context, model
+
+
 @pytest.mark.parametrize("status", [200, 201])
-def test_fetch_all_model_data_non_json_response(responses: RequestsMock, capsys: pytest.CaptureFixture, status: int):
-    load_commands(["spinta.types.model"])
-    server = "https://example.com"
-    model = Model()
-    model.name = "example/City"
-    model.backend = Backend()
-    config = Config()
-    config.sync_page_size = 10
-    url = _build_push_state_sync_url(server, model.name, "", [], 10)
-    responses.add(GET, url, body="INVALID JSON", status=status)
-    error_counter = ErrorCounter(max_count=10)
+def test_fetch_all_model_data_non_json_response(rc: RawConfig, responses: RequestsMock, status: int):
+    context, model = _load_city_model(rc)
+    responses.add(GET, "https://example.com/example/City", body="INVALID JSON", status=status)
+    errors = ErrorCounter(max_count=10)
 
-    rows = list(
-        _fetch_all_model_data(
-            config,
-            model,
-            requests.Session(),
-            server,
-            error_counter=error_counter,
-            timeout=(5, 300),
-            retries=2,
-            delay_range=(0,),
-        )
+    rows = _fetch_all_model_data(
+        context.get("config"),
+        model,
+        requests.Session(),
+        "https://example.com",
+        error_counter=errors,
+        timeout=(5, 300),
+        retries=2,
+        delay_range=(0,),
     )
+    with pytest.raises(PushStateFetchError, match="Failed to fetch data for model example/City"):
+        list(rows)
 
-    assert rows == []
     assert len(responses.calls) == 3
-    assert error_counter.count == 1
-    assert "ERROR: Failed to fetch data for model example/City." in capsys.readouterr().err
+    assert errors.count == 1
 
 
-def test_fetch_all_model_data_successful_201(responses: RequestsMock):
-    load_commands(["spinta.types.model"])
-    server = "https://example.com"
-    model = Model()
-    model.name = "example/City"
-    model.backend = Backend()
-    config = Config()
-    config.sync_page_size = 10
-    url = _build_push_state_sync_url(server, model.name, "", [], 10)
-    responses.add(GET, url, json={"_data": [{"_id": "id"}]}, status=201)
+def test_fetch_all_model_data_successful_201(rc: RawConfig, responses: RequestsMock):
+    context, model = _load_city_model(rc)
+    url = "https://example.com/example/City"
+    responses.add(GET, url, json={"_data": [{"_id": "id"}], "_page": {"next": "next"}}, status=201)
     responses.add(GET, url, json={"_data": []}, status=201)
-    error_counter = ErrorCounter(max_count=10)
+    errors = ErrorCounter(max_count=10)
 
-    rows = list(
-        _fetch_all_model_data(
-            config,
-            model,
-            requests.Session(),
-            server,
-            error_counter=error_counter,
-            timeout=(5, 300),
-            retries=0,
-            delay_range=(0,),
-        )
+    rows = _fetch_all_model_data(
+        context.get("config"),
+        model,
+        requests.Session(),
+        "https://example.com",
+        error_counter=errors,
+        timeout=(5, 300),
+        retries=0,
+        delay_range=(0,),
     )
 
-    assert rows == [{"_id": "id"}]
+    assert list(rows) == [{"_id": "id"}]
     assert len(responses.calls) == 2
-    assert error_counter.count == 0
+    assert "page('next')" in responses.calls[1].request.url
+    assert errors.count == 0
+
+
+def _sync_city_push_state(rc: RawConfig):
+    context, model = _load_city_model(rc)
+    engine, metadata = init_push_state("sqlite://", [model])
+    table = metadata.tables[model.name]
+    with engine.begin() as conn:
+        conn.execute(table.insert(), [{"id": key, "revision": "old"} for key in ["1", "2", "3"]])
+
+    errors = ErrorCounter(max_count=10)
+    with context.transaction():
+        context.attach("push.state.conn", engine.begin)
+        failed_models = sync_push_state(
+            context,
+            requests.Session(),
+            "https://example.com",
+            [model],
+            errors,
+            no_progress_bar=True,
+            metadata=metadata,
+            timeout=(5, 300),
+            max_retries=1,
+            delay_range=(0,),
+        )
+
+    with engine.connect() as conn:
+        rows = conn.execute(sa.select(table.c.id, table.c.revision).order_by(table.c.id)).all()
+    return rows, [model.name for model in failed_models], errors.count
+
+
+def test_sync_push_state_preserves_rows_on_first_page_failure(rc: RawConfig, responses: RequestsMock):
+    responses.add(GET, "https://example.com/example/City", status=502, json={})
+
+    rows, failed_models, errors = _sync_city_push_state(rc)
+
+    assert rows == [("1", "old"), ("2", "old"), ("3", "old")]
+    assert failed_models == ["example/City"]
+    assert errors == 1
+
+
+def _add_city_first_page(responses: RequestsMock):
+    # This page deletes ID 1 and updates ID 2 before the next fetch.
+    responses.add(
+        GET,
+        "https://example.com/example/City",
+        json={"_data": [{"_id": "2", "_revision": "new"}], "_page": {"next": "next"}},
+    )
+
+
+@pytest.mark.parametrize("status", [502, 200], ids=["bad-gateway", "missing-data"])
+def test_sync_push_state_rolls_back_on_second_page_failure(rc: RawConfig, responses: RequestsMock, status: int):
+    _add_city_first_page(responses)
+    responses.add(GET, "https://example.com/example/City", status=status, json={})
+
+    rows, failed_models, errors = _sync_city_push_state(rc)
+
+    assert rows == [("1", "old"), ("2", "old"), ("3", "old")]
+    assert failed_models == ["example/City"]
+    assert errors == 1
+
+
+def test_sync_push_state_commits_on_empty_final_page(rc: RawConfig, responses: RequestsMock):
+    _add_city_first_page(responses)
+    responses.add(GET, "https://example.com/example/City", json={"_data": []})
+
+    rows, failed_models, errors = _sync_city_push_state(rc)
+
+    assert rows == [("2", "new")]
+    assert failed_models == []
+    assert errors == 0
 
 
 def _match_dict(d: dict[str, Any], m: dict[str, Any]) -> bool:
