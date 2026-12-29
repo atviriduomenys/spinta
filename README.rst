@@ -100,49 +100,43 @@ Features
 Example
 =======
 
-If you have an SQLite database:
+Create a SQLite database with two sample rows in an empty directory:
 
 .. code-block:: sh
 
-    $ sqlite3 sqlite.db <<EOF
-    CREATE TABLE COUNTRY (
-        NAME TEXT
-    );
+    $ sqlite3 countries.db <<EOF
+    CREATE TABLE COUNTRY (NAME TEXT);
+    INSERT INTO COUNTRY VALUES ('Lithuania'), ('Japan');
     EOF
 
-You can get a limited API and simple web based data browser with a single
-command:
+Inspect the database to preview its metadata table (*manifest*), then save
+the manifest as a CSV file:
 
 .. code-block:: sh
 
-    $ spinta run -r sql sqlite:///sqlite.db
+    $ spinta inspect -r sql sqlite:///countries.db
+    $ spinta inspect -r sql sqlite:///countries.db -o manifest.csv
 
-Then you can generate metadata table (*manifest*) like this:
+Open `manifest.csv` in a spreadsheet editor. In the `access` column, enter
+`open` on both the `Country` model row and the `name` property row. Save as
+CSV. This allows anonymous reads of the sample data. Only do this for data
+you intend to make public.
 
-.. code-block:: sh
-
-    $ spinta inspect -r sql sqlite:///sqlite.db
-    d | r | b | m | property | type   | ref | source              | prepare | level | access | uri | title | description
-    dataset                  |        |     |                     |         |       |        |     |       |
-      | sql                  | sql    |     | sqlite:///sqlite.db |         |       |        |     |       |
-                             |        |     |                     |         |       |        |     |       |
-      |   |   | Country      |        |     | COUNTRY             |         |       |        |     |       |
-      |   |   |   | name     | string |     | NAME                |         | 3     | open   |     |       |
-
-Generated data structure table can be saved into a CSV file:
+For this local example, set the authorization and resource server identifiers
+and start the development server in external mode. It reads directly from
+the SQLite database:
 
 .. code-block:: sh
 
-    $ spinta inspect -r sql sqlite:///sqlite.db -o manifest.csv
+    $ SPINTA_AUTH_SERVER_ID=http://127.0.0.1:8000 SPINTA_RESOURCE_SERVER_ID=http://127.0.0.1:8000 spinta run --mode external manifest.csv
 
-Missing peaces in metadata can be filled using any Spreadsheet software.
-
-Once you done editing metadata, you can test it via web based data browser or
-API:
+In another terminal, request the two sample rows:
 
 .. code-block:: sh
 
-    $ spinta run --mode external manifest.csv
+    $ curl http://127.0.0.1:8000/countries_db/Country
+
+Stop the server with Ctrl+C before continuing.
 
 Once you are satisfied with metadata, you can generate a new metadata table for
 publishing, removing all traces of original data source:
